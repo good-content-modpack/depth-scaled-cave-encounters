@@ -46,11 +46,11 @@
       "coordinate": "worldtest.enderman:endermanoverhaul-forge-1.20.1-1.0.4:yjxych8u@jar"
     },
     {
-      "pin": "mods/cataclysm.pw.toml",
+      "pin": "test-support/cave-encounters/cataclysm.pw.toml",
       "coordinate": "curse.maven:cataclysm-551586:8246047"
     },
     {
-      "pin": "mods/lionfishapi.pw.toml",
+      "pin": "test-support/cave-encounters/lionfishapi.pw.toml",
       "coordinate": "curse.maven:lionfishapi-1001614:8095554"
     },
     {
