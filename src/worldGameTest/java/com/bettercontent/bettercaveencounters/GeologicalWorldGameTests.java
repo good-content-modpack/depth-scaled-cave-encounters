@@ -288,7 +288,12 @@ public final class GeologicalWorldGameTests {
             explosionBlocks.clear(); moved = projectile = grapple = dug = exploded = unloadVerified = false; nativeAttacks = 0;
             if (currentId.toString().equals("iceandfire:troll"))
                 for (int x = -8; x <= 8; x++) for (int z = -8; z <= 8; z++) for (int y = -4; y <= 3; y++) {
-                    BlockPos p = center.offset(x, y, z); explosionBlocks.put(p, level.getBlockState(p));
+                    BlockPos p = center.offset(x, y, z);
+                    // Troll's native breach requires a finished path 3 < distance² < 30.
+                    // Give it a destructible obstacle rather than an open melee approach.
+                    if (Math.max(Math.abs(x), Math.abs(z)) == 2 && y >= 0 && y < 3)
+                        level.setBlock(p, net.minecraft.world.level.block.Blocks.DIRT.defaultBlockState(), 2);
+                    explosionBlocks.put(p, level.getBlockState(p));
                 }
             if (current instanceof Slime slime) slime.setSize(4, true); // Exercise the declared permitted-size envelope, not a native chance change.
             step = 0;
@@ -311,6 +316,13 @@ public final class GeologicalWorldGameTests {
 
         private void actorTick(long now) {
             if (current != null && current.isAlive()) {
+                // ShootBoneGoal stops inside four blocks. Kite down the clear corridor so
+                // a melee rush cannot prevent the native ranged goal from completing.
+                if (unloadVerified && !projectile && currentId.toString().equals("goety:bone_spider")
+                        && current.distanceTo(player) < 7) {
+                    Vec3 retreat = current.position().add(Vec3.atBottomCenterOf(center).subtract(startingPosition).normalize().scale(12));
+                    player.teleportTo(level, retreat.x, center.getY(), retreat.z, 0, 0);
+                }
                 moved |= current.position().distanceToSqr(startingPosition) > 1;
                 grapple |= player.getVehicle() == current;
                 if (currentId.toString().equals("alexscaves:corrodent")) dug |= nativeBoolean(current, "isDigging");
@@ -353,6 +365,17 @@ public final class GeologicalWorldGameTests {
                 if (GeologicalRegistry.INSTANCE.isHeavy(currentId))
                     helper.assertTrue(DirectorLineages.hasHeavy(level.getServer(), family), "heavy identity lost across unload/reload");
                 if (currentId.equals(BossPolicy.LIFESTEALER)) current.setHealth(current.getMaxHealth() * .3F);
+                // Border Wraith has an avoidance goal, not melee pursuit. Approach it after
+                // real admission/reload so its native response is tested rather than a random stroll.
+                int approach = switch (currentId.toString()) {
+                    case "goety:border_wraith", "twilightforest:pinch_beetle" -> 3;
+                    case "goety:bone_spider" -> 9; // Inside native ranged attack distance.
+                    default -> 0;
+                };
+                if (approach > 0) {
+                    Vec3 near = startingPosition.add(Vec3.atBottomCenterOf(center).subtract(startingPosition).normalize().scale(approach));
+                    player.teleportTo(level, near.x, near.y, near.z, 0, 0);
+                }
                 unloadVerified = true; step = 0; return;
             }
             if (step == 3 && now >= deadline) {
