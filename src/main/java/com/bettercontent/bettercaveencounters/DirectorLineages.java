@@ -79,10 +79,10 @@ public final class DirectorLineages extends SavedData {
         DirectorRuntime.RootCharge charge = authority.reserve(baseCost + policy.credits());
         if (charge == null) return null;
         Family lineage = data.beginFamily(root.getUUID(), owner == null ? NONE : owner.encounter(),
-                owner == null ? root.getUUID() : owner.family(), policy, role == EcologyDefinition.Role.HEAVY);
+                owner == null ? root.getUUID() : owner.family(), policy, role.exclusive());
         mark(root, lineage.id);
         data.setDirty();
-        return new RootAdmission(data, lineage, root, charge, authority, role == EcologyDefinition.Role.HEAVY);
+        return new RootAdmission(data, lineage, root, charge, authority, role.exclusive());
     }
 
     /** Pure membership initialization; the charge is already held by beginRoot. No new authority. */
@@ -205,6 +205,7 @@ public final class DirectorLineages extends SavedData {
             data.pendingChildren--;
             if (inserted) {
                 admitted.members.add(child.getUUID());
+                if (BossPolicy.TRUE_FORM.equals(childType)) admitted.heavies.add(child.getUUID());
                 DirectorRuntime.INSTANCE.descendantAdded(child, admitted.encounter);
                 SpawnLocator.restoreDirectorMob(child);
                 data.lastFailure = "none";

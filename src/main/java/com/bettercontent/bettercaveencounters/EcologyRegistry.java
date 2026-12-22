@@ -31,13 +31,15 @@ public final class EcologyRegistry extends SimpleJsonResourceReloadListener {
             }
         });
         definitions = Map.copyOf(loaded);
-        DepthDirectorMod.LOGGER.info("Loaded {} Director ecologies", loaded.size());
+        DepthDirectorMod.LOGGER.info("Loaded {} fixed and legacy encounter profiles", loaded.size());
     }
 
     public Map<ResourceLocation, EcologyDefinition> definitions() { return definitions; }
 
     public EcologyDefinition definition(ResourceLocation id) { return definitions.get(id); }
 
+    /** Historical territory lookup retained for the original noise regression fixtures, not runtime admission. */
+    @Deprecated
     public Blend blend(long seed, Vec3 position) {
         List<Scored> scored = new ArrayList<>();
         definitions.values().forEach(definition -> scored.add(new Scored(definition,

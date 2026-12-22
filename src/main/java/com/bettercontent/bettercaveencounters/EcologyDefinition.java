@@ -33,9 +33,6 @@ public record EcologyDefinition(
     }
 
     public static EcologyDefinition parse(ResourceLocation id, JsonObject root) {
-        JsonObject cadence = requiredObject(root, "cadence_seconds");
-        JsonObject warning = requiredObject(root, "warning_seconds");
-        List<ResourceLocation> sounds = resources(root.getAsJsonArray("warning_sounds"));
         List<Entry> entries = new ArrayList<>();
         for (JsonElement element : requiredArray(root, "roster")) {
             JsonObject entry = element.getAsJsonObject();
@@ -49,6 +46,14 @@ public record EcologyDefinition(
                     entry.has("maximum_per_encounter") ? entry.get("maximum_per_encounter").getAsInt() : 0));
         }
         if (entries.isEmpty()) throw new IllegalArgumentException("Ecology roster is empty: " + id);
+        return parseProfile(id, root, entries);
+    }
+
+    // A timing profile never supplies the geological spawn roster: that requires local conditions and lineage checks.
+    static EcologyDefinition parseProfile(ResourceLocation id, JsonObject root, List<Entry> entries) {
+        JsonObject cadence = requiredObject(root, "cadence_seconds");
+        JsonObject warning = requiredObject(root, "warning_seconds");
+        List<ResourceLocation> sounds = resources(root.getAsJsonArray("warning_sounds"));
         return new EcologyDefinition(
                 id,
                 number(root, "noise_scale", 768.0),
@@ -73,7 +78,7 @@ public record EcologyDefinition(
                Predicate<Entry> selectable) {
         List<Entry> available = roster.stream()
                 .filter(entry -> entry.minimumDepth <= depth)
-                .filter(entry -> allowHeavy || entry.role != Role.HEAVY)
+                .filter(entry -> entry.role != Role.BOSS && (allowHeavy || !entry.role.exclusive()))
                 .filter(entry -> eligible.test(entry.entity))
                 .filter(selectable)
                 .toList();
@@ -145,7 +150,8 @@ public record EcologyDefinition(
     }
 
     public enum Role {
-        SWARM(1, 6), COMMON(1, 6), LINE(2, 3), HEAVY(6, 1);
+        SWARM(1, 6), COMMON(1, 6), LINE(2, 3), HEAVY(6, 1), BOSS(12, 1);
+        boolean exclusive() { return this == HEAVY || this == BOSS; }
         private final int cost;
         private final int weight;
         Role(int cost, int weight) { this.cost = cost; this.weight = weight; }

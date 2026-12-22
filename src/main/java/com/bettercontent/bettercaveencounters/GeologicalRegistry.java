@@ -22,7 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
 
-/** Separate from legacy noise/pacing. Publication waits for the newly bound block tags. */
+/** One snapshot for encounter timing, audio and local rosters, published after block tag binding. */
 final class GeologicalRegistry extends SimpleJsonResourceReloadListener {
     static final GeologicalRegistry INSTANCE = new GeologicalRegistry();
     private volatile Snapshot snapshot = Snapshot.EMPTY;
@@ -37,6 +37,11 @@ final class GeologicalRegistry extends SimpleJsonResourceReloadListener {
             Map<ResourceLocation, GeologicalDefinition> parsed = new LinkedHashMap<>();
             resources.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(e ->
                     parsed.put(e.getKey(), GeologicalDefinition.parse(e.getKey(), e.getValue().getAsJsonObject())));
+            for (var previous : snapshot.definitions().values()) {
+                GeologicalDefinition replacement = parsed.get(previous.id());
+                if (replacement == null || (previous.encounter() != null && replacement.encounter() == null))
+                    throw new IllegalArgumentException("Incomplete geological reload for " + previous.id());
+            }
             validatePolicies(parsed);
             pending = Collections.unmodifiableMap(parsed);
             if (parsed.isEmpty()) publishBoundTags();
@@ -74,6 +79,11 @@ final class GeologicalRegistry extends SimpleJsonResourceReloadListener {
         try {
             Map<Block, GeologicalDefinition> byBlock = new LinkedHashMap<>();
             for (GeologicalDefinition definition : definitions.values()) {
+                if (definition.encounter() != null) {
+                    for (ResourceLocation sound : definition.encounter().warningSounds())
+                        if (!ForgeRegistries.SOUND_EVENTS.containsKey(sound))
+                            throw new IllegalArgumentException("Unknown warning sound in " + definition.id() + ": " + sound);
+                }
                 int count = 0;
                 for (Block block : ForgeRegistries.BLOCKS.getValues()) {
                     if (!block.defaultBlockState().is(definition.rocks())) continue;
@@ -86,6 +96,9 @@ final class GeologicalRegistry extends SimpleJsonResourceReloadListener {
             }
             Map<ResourceLocation, GeologicalDefinition.Entry> canonical = validatePolicies(definitions);
             canonical.forEach((id, entry) -> {
+                if (entry.roster().role() == EcologyDefinition.Role.BOSS && (!ForgeRegistries.ENTITY_TYPES.containsKey(id)
+                        || !ForgeRegistries.SOUND_EVENTS.containsKey(BossPolicy.warning(id))))
+                    throw new IllegalArgumentException("Missing boss actor or warning: " + id);
                 if (!ForgeRegistries.ENTITY_TYPES.containsKey(id))
                     DepthDirectorMod.LOGGER.warn("Optional geological entity absent: {}", id);
                 else if (ForgeRegistries.ENTITY_TYPES.getValue(id).is(SpawnLocator.DENIED))
@@ -103,8 +116,21 @@ final class GeologicalRegistry extends SimpleJsonResourceReloadListener {
     }
 
     synchronized void clearCache() { caches.clear(); }
+
+    // Last-known-good reload protection must not leak rock tags or profiles between integrated worlds.
+    synchronized void serverStopped() {
+        pending = null;
+        snapshot = Snapshot.EMPTY;
+        reloadFailure = "none";
+        clearCache();
+    }
     String reloadFailure() { return reloadFailure; }
     Map<ResourceLocation, GeologicalDefinition> definitions() { return snapshot.definitions(); }
+
+    boolean isHeavy(ResourceLocation entity) {
+        GeologicalDefinition.Entry entry = snapshot.canonical().get(entity);
+        return entry != null && entry.roster().role().exclusive();
+    }
 
     GeologicalDefinition.Offspring offspring(ResourceLocation entity) {
         GeologicalDefinition.Entry entry = snapshot.canonical().get(entity);
@@ -144,12 +170,12 @@ final class GeologicalRegistry extends SimpleJsonResourceReloadListener {
                           boolean allowHeavy, int maximumCost, Predicate<EcologyDefinition.Entry> selectable) {
         Sample sample = sample(level, position);
         if (!sample.mapped()) return null;
-        double depth = depth(level, position); // Encounter depth still drives pacing, never a mapped candidate's species gate.
+        double depth = depth(level, position); // Spawn position, not group average, gates species.
         Map<GeologicalDefinition, List<GeologicalDefinition.Entry>> eligible = new LinkedHashMap<>();
         sample.votes().forEach((habitat, votes) -> {
             List<GeologicalDefinition.Entry> entries = habitat.director().stream()
                     .filter(GeologicalRegistry::usable).filter(e -> e.eligible(level, position, depth))
-                    .filter(e -> allowHeavy || e.roster().role() != EcologyDefinition.Role.HEAVY)
+                    .filter(e -> allowHeavy || !e.roster().role().exclusive())
                     .filter(e -> e.roster().cost() + e.offspring().credits() <= maximumCost)
                     .filter(e -> selectable.test(e.roster())).toList();
             if (!entries.isEmpty()) eligible.put(habitat, entries);

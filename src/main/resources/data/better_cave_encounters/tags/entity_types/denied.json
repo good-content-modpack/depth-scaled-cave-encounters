@@ -9,7 +9,6 @@
     { "id": "goety:endersent", "required": false },
     { "id": "goety:wight", "required": false },
     { "id": "occultism:possessed_warden", "required": false },
-    { "id": "born_in_chaos_v1:nightmare_stalker", "required": false },
     { "id": "born_in_chaos_v1:supreme_bonescaller", "required": false }
   ]
 }

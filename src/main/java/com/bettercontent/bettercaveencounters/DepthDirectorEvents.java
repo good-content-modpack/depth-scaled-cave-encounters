@@ -5,6 +5,10 @@ import net.minecraft.commands.arguments.EntityArgument;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.MobSpawnType;
+import net.minecraftforge.event.entity.living.MobSpawnEvent;
+import net.minecraftforge.eventbus.api.Event;
+import net.minecraftforge.registries.ForgeRegistries;
 import net.minecraftforge.event.AddReloadListenerEvent;
 import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.event.TickEvent;
@@ -32,6 +36,19 @@ public final class DepthDirectorEvents {
             DirectorRuntime.INSTANCE.tick(event.getServer());
             WaterwayDirector.INSTANCE.tick(event.getServer());
         }
+    }
+
+    @SubscribeEvent
+    public static void naturalPlacement(MobSpawnEvent.SpawnPlacementCheck event) {
+        if ((event.getSpawnType() == MobSpawnType.NATURAL || event.getSpawnType() == MobSpawnType.CHUNK_GENERATION)
+                && BornEncounters.exclusive(ForgeRegistries.ENTITY_TYPES.getKey(event.getEntityType())))
+            event.setResult(Event.Result.DENY);
+    }
+
+    @SubscribeEvent
+    public static void surfacePunishment(TickEvent.PlayerTickEvent event) {
+        if (event.phase == TickEvent.Phase.END && event.player instanceof ServerPlayer player && player.tickCount % 20 == 0)
+            BornEncounters.deliver(player);
     }
 
     @SubscribeEvent
@@ -87,7 +104,7 @@ public final class DepthDirectorEvents {
     @SubscribeEvent
     public static void serverStopped(ServerStoppedEvent event) {
         DirectorRuntime.INSTANCE.reset();
-        GeologicalRegistry.INSTANCE.clearCache();
+        GeologicalRegistry.INSTANCE.serverStopped();
     }
 
     @SubscribeEvent

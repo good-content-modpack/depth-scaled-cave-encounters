@@ -35,7 +35,13 @@ public final class CaveMixinPlugin implements IMixinConfigPlugin {
             throw new IllegalStateException("Unexpected Cave native initial-root target");
     }
 
+    private static boolean bornProcedure(String target, String mixin) {
+        return target.startsWith("net.mcreator.borninchaosv.procedures.")
+                && mixin.startsWith("com.bettercontent.bettercaveencounters.mixin.Born");
+    }
+
     @Override public boolean shouldApplyMixin(String target, String mixin) {
+        if (bornProcedure(target, mixin)) return FMLLoader.getLoadingModList().getModFileById("born_in_chaos_v1") != null;
         requireTarget(target, mixin);
         var mods = FMLLoader.getLoadingModList();
         if (mods == null) throw new IllegalStateException("Loading mod inventory unavailable");
@@ -103,6 +109,7 @@ public final class CaveMixinPlugin implements IMixinConfigPlugin {
     }
 
     @Override public void preApply(String target, ClassNode node, String mixin, IMixinInfo info) {
+        if (bornProcedure(target, mixin)) return;
         requireTarget(target, mixin);
         validateProcedure(node);
     }

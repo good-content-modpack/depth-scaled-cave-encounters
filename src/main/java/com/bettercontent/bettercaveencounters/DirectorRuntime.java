@@ -114,6 +114,7 @@ final class DirectorRuntime {
             tag.putInt("NextSector", e.nextSector); tag.putString("SuspendedPhase", e.suspendedPhase.name()); tag.putLong("SuspendedTicks", e.suspendedTicks);
             tag.putString("Suspension", e.suspensionReason); tag.putString("Failure", e.lastFailure);
             tag.putString("LastSpawnHabitat", e.lastSpawnHabitat);
+            if (e.boss != null) tag.putString("Boss", e.boss.toString());
             tag.putInt("Warning", e.profile.warningTicks()); tag.putInt("Surge", e.profile.surgeTicks()); tag.putInt("Recovery", e.profile.recoveryTicks());
             tag.putInt("Budget", e.profile.budgetPerPlayer()); tag.putInt("Active", e.profile.activeTargetPerPlayer()); tag.putInt("Interval", e.profile.packetIntervalTicks()); tag.putBoolean("Directions", e.profile.maximizeDirections());
             tag.putInt("Queued", e.queuedSpawns); tag.putInt("PacketSector", e.packetTelegraphSector);
@@ -130,11 +131,7 @@ final class DirectorRuntime {
             CompoundTag packetCounts = new CompoundTag();
             e.packetCounts.forEach((id, count) -> packetCounts.putInt(id.toString(), count));
             tag.put("PacketCounts", packetCounts);
-            if (e.blend != null) {
-                tag.putString("BlendPrimary", e.blend.primary().id().toString());
-                if (e.blend.secondary() != null) tag.putString("BlendSecondary", e.blend.secondary().id().toString());
-                tag.putDouble("BlendWeight", e.blend.secondaryWeight());
-            }
+            if (e.blend != null) e.blend.save(tag);
             CompoundTag counts = new CompoundTag(); e.encounterCounts.forEach((id, count) -> counts.putInt(id.toString(), count)); tag.put("Counts", counts);
             list.add(tag);
         }); root.put("List", list); DirectorSavedData.get(server).encounters(root);
@@ -149,9 +146,18 @@ final class DirectorRuntime {
             ListTag p = t.getList("Participants", Tag.TAG_COMPOUND); for (int j = 0; j < p.size(); j++) if (p.getCompound(j).hasUUID("Id")) people.add(p.getCompound(j).getUUID("Id"));
             if (people.isEmpty() || !t.hasUUID("Id")) continue;
             DirectorPolicy.Profile profile = new DirectorPolicy.Profile(t.getInt("Warning"), t.getInt("Surge"), t.getInt("Recovery"), t.getInt("Budget"), t.getInt("Active"), t.getInt("Interval"), t.getBoolean("Directions"));
-            EcologyRegistry.Blend blend = restoredBlend(t);
+            EncounterEcology blend = EncounterEcology.restore(t, GeologicalRegistry.INSTANCE.definitions(),
+                    EcologyRegistry.INSTANCE.definitions());
             Encounter e = new Encounter(t.getUUID("Id"), t.hasUUID("Family") ? t.getUUID("Family") : t.getUUID("Id"), people, blend, t.getDouble("Depth"), profile, t.getLong("PhaseUntil"), t.getInt("Remaining"), t.getInt("Spent"));
             try { e.phase = DirectorPolicy.Phase.valueOf(t.getString("Phase")); } catch (IllegalArgumentException ignored) { continue; }
+            if (t.contains("Boss")) {
+                e.boss = ResourceLocation.tryParse(t.getString("Boss"));
+                if (e.boss == null || BossPolicy.warning(e.boss) == null) {
+                    // Never reinterpret an obsolete boss warning as an ordinary reinforcement wave.
+                    e.phase = DirectorPolicy.Phase.RECOVERY;
+                    e.boss = null;
+                }
+            }
             e.lastSpawnHabitat = t.contains("LastSpawnHabitat") ? t.getString("LastSpawnHabitat") : "legacy";
             e.lastPacketAt = t.getLong("LastPacket"); e.nextSector = t.getInt("NextSector"); e.suspendedTicks = t.getLong("SuspendedTicks"); e.suspensionReason = t.getString("Suspension"); e.lastFailure = t.getString("Failure");
             CompoundTag counts = t.getCompound("Counts"); for (String key : counts.getAllKeys()) try { e.encounterCounts.put(new ResourceLocation(key), counts.getInt(key)); } catch (RuntimeException ignored) { }
@@ -190,15 +196,6 @@ final class DirectorRuntime {
             if (t.hasUUID("Target")) e.pursuitTarget = t.getUUID("Target"); encounters.put(e.id, e); e.participants.forEach(id -> participantEncounter.put(id, e.id));
         }
         CompoundTag mobs = DirectorSavedData.get(server).encounters().getCompound("Mobs"); for (String key : mobs.getAllKeys()) try { UUID mob = UUID.fromString(key); directorMobs.add(mob); mobEncounter.put(mob, mobs.getUUID(key)); } catch (RuntimeException ignored) { }
-    }
-
-    private static EcologyRegistry.Blend restoredBlend(CompoundTag tag) {
-        if (!tag.contains("BlendPrimary")) return null;
-        try {
-            EcologyDefinition primary = EcologyRegistry.INSTANCE.definitions().get(new ResourceLocation(tag.getString("BlendPrimary")));
-            EcologyDefinition secondary = tag.contains("BlendSecondary") ? EcologyRegistry.INSTANCE.definitions().get(new ResourceLocation(tag.getString("BlendSecondary"))) : null;
-            return primary == null ? null : new EcologyRegistry.Blend(primary, secondary, tag.getDouble("BlendWeight"));
-        } catch (RuntimeException ignored) { return null; }
     }
 
     void registerMob(Mob mob) {
@@ -295,9 +292,10 @@ final class DirectorRuntime {
         Encounter encounter = id == null ? null : encounters.get(id);
         int granted = encounter == null ? 0 : Math.min(requestedCredits, Math.max(0, encounter.remainingBudget));
         if (encounter != null) { encounter.remainingBudget -= granted; encounter.spentBudget += granted; }
-        boolean heavy = EcologyRegistry.INSTANCE.definitions().values().stream().flatMap(e -> e.roster().stream())
-                .anyMatch(e -> e.entity().equals(ForgeRegistries.ENTITY_TYPES.getKey(mob.getType()))
-                    && e.role() == EcologyDefinition.Role.HEAVY);
+        ResourceLocation species = ForgeRegistries.ENTITY_TYPES.getKey(mob.getType());
+        boolean heavy = GeologicalRegistry.INSTANCE.isHeavy(species)
+                || EcologyRegistry.INSTANCE.definitions().values().stream().flatMap(e -> e.roster().stream())
+                .anyMatch(e -> e.entity().equals(species) && e.role() == EcologyDefinition.Role.HEAVY);
         return new LegacyOwner(encounter == null ? new UUID(0, 0) : encounter.id,
                 encounter == null ? mob.getUUID() : encounter.family, granted, heavy);
     }
@@ -336,7 +334,7 @@ final class DirectorRuntime {
         UUID encounterId = participantEncounter.get(player.getUUID());
         Encounter encounter = encounterId == null ? null : encounters.get(encounterId);
         double depth = depth(player);
-        EcologyRegistry.Blend blend = ecologyFor(player);
+        EncounterEcology blend = encounter == null ? ecologyFor(player) : encounter.blend;
         String locality = player.serverLevel().dimension().location() + "@" + player.blockPosition().toShortString();
         String target = "none";
         if (encounter != null && encounter.pursuitTarget != null) {
@@ -366,7 +364,8 @@ final class DirectorRuntime {
                 + " geology_samples=" + GeologicalRegistry.INSTANCE.sample(player.serverLevel(), player.blockPosition()).mappedSamples()
                 + " geology_fallback=" + GeologicalRegistry.INSTANCE.sample(player.serverLevel(), player.blockPosition()).fallback()
                 + " last_spawn_habitat=" + (encounter == null ? "none" : encounter.lastSpawnHabitat)
-                + " legacy_blend_usage=timing_and_unmapped_fallback"
+                + " ecology_source=" + (blend == null ? "native" : blend.source())
+                + " boss_encounter=" + (encounter != null && encounter.boss != null)
                 + " geology_reload_failure=" + GeologicalRegistry.INSTANCE.reloadFailure()
                 + DirectorLineages.inspect(player.server);
     }
@@ -404,19 +403,15 @@ final class DirectorRuntime {
             boolean fixedBreachEcology = FixedBreachEligibility.fixedBreachEcologyId(
                     level.dimensionType().natural(), level.dimension().location(),
                     fixedBreachAuthorized.contains(ecologyPlayer.getUUID())) != null;
-            EcologyRegistry.Blend blend = ecologyFor(level, center, ecologyPlayer);
+            EncounterEcology blend = ecologyFor(level, center, ecologyPlayer);
             // Fail closed if the optional datapack ecology is absent or invalid. A null
             // blend otherwise means biome-native selection, which is not the fixed-breach roster.
             if (fixedBreachEcology && blend == null) continue;
+            int minimum = blend == null ? DirectorPolicy.NATIVE_CADENCE_MIN : blend.average(EcologyDefinition::cadenceMinimumSeconds);
+            int maximum = blend == null ? DirectorPolicy.NATIVE_CADENCE_MAX : blend.average(EcologyDefinition::cadenceMaximumSeconds);
             for (ServerPlayer player : group) {
                 DirectorSavedData.Track track = data.track(player.getUUID());
                 double depth = depth(player);
-                int minimum = blend == null ? DirectorPolicy.NATIVE_CADENCE_MIN : (int) Math.round(blend.mix(
-                        blend.primary().cadenceMinimumSeconds(), blend.secondary() == null
-                                ? blend.primary().cadenceMinimumSeconds() : blend.secondary().cadenceMinimumSeconds()));
-                int maximum = blend == null ? DirectorPolicy.NATIVE_CADENCE_MAX : (int) Math.round(blend.mix(
-                        blend.primary().cadenceMaximumSeconds(), blend.secondary() == null
-                                ? blend.primary().cadenceMaximumSeconds() : blend.secondary().cadenceMaximumSeconds()));
                 double cadence = DirectorPolicy.cadenceSeconds(minimum, maximum, track.jitter());
                 double previousPressure = track.pressure();
                 track.pressure(DirectorPolicy.advancePressure(previousPressure, depth, cadence,
@@ -426,17 +421,31 @@ final class DirectorRuntime {
                     MinecraftForge.EVENT_BUS.post(new CavePressureStartedEvent(player, now));
             }
             if (!secured && !distressed
-                    && group.stream().anyMatch(player -> data.track(player.getUUID()).pressure() >= 1.0)) {
+                    && group.stream().anyMatch(player -> data.track(player.getUUID()).pressure() >= 1.0)
+                    && !bossNear(server, group)) {
                 createEncounter(server, group, blend, group.stream().mapToDouble(this::depth).average().orElse(0.0), now);
             }
         }
     }
 
-    private void createEncounter(MinecraftServer server, List<ServerPlayer> group, EcologyRegistry.Blend blend,
+    private void createEncounter(MinecraftServer server, List<ServerPlayer> group, EncounterEcology blend,
                                  double depth, long now) {
         DirectorPolicy.Profile profile = profile(blend, depth, random);
+        ResourceLocation boss = null;
+        DirectorSavedData tracks = DirectorSavedData.get(server);
+        if (blend != null && !blend.votes().isEmpty() && depth >= BossPolicy.MIN_DEPTH
+                && group.stream().allMatch(p -> tracks.track(p.getUUID()).bossReady(now) && depth(p) >= BossPolicy.MIN_DEPTH)
+                && activeNear(server, group) == 0 && random.nextDouble() < BossPolicy.chance(depth)) {
+            var choice = GeologicalRegistry.INSTANCE.chooseDirector(group.get(0).serverLevel(), BlockPos.containing(center(group)),
+                    random, true, profile.budgetPerPlayer(), e -> e.role() == EcologyDefinition.Role.BOSS);
+            if (choice != null) {
+                boss = choice.entry().roster().entity();
+                profile = BossPolicy.profile(profile, 15 + random.nextInt(11));
+            }
+        }
         Encounter encounter = new Encounter(UUID.randomUUID(), group.stream().map(ServerPlayer::getUUID).toList(), blend,
                 depth, profile, now + profile.warningTicks());
+        encounter.boss = boss;
         encounters.put(encounter.id, encounter);
         if (PlaytestDiagnostics.LOG.enabled("director")) PlaytestDiagnostics.LOG.debug("director", "director.encounter", com.bettercontent.bettercaveencounters.diagnostics.PlaytestLog.Context.server("", now),
                 "created", "pressure_admitted", () -> com.bettercontent.bettercaveencounters.diagnostics.PlaytestLog.fields(
@@ -450,23 +459,23 @@ final class DirectorRuntime {
             track.rerollJitter(random);
         }
         List<ServerPlayer> pursuit = encounter.pursuitPlayers(server, this::eligible);
-        if (!pursuit.isEmpty()) playWarning(pursuit.get(0).serverLevel(), pursuit, encounter);
+        if (!pursuit.isEmpty()) playWarning(pursuit.get(0).serverLevel(), boss == null ? pursuit : group, encounter);
     }
 
-    private EcologyRegistry.Blend ecologyFor(ServerPlayer player) {
+    private EncounterEcology ecologyFor(ServerPlayer player) {
         return ecologyFor(player.serverLevel(), player.position(), player);
     }
 
-    private EcologyRegistry.Blend ecologyFor(ServerLevel level, Vec3 position, ServerPlayer player) {
+    private EncounterEcology ecologyFor(ServerLevel level, Vec3 position, ServerPlayer player) {
         ResourceLocation fixedEcology = FixedBreachEligibility.fixedBreachEcologyId(
                 level.dimensionType().natural(), level.dimension().location(),
                 fixedBreachAuthorized.contains(player.getUUID()));
         if (fixedEcology != null) {
             EcologyDefinition definition = EcologyRegistry.INSTANCE.definition(fixedEcology);
-            return definition == null ? null : new EcologyRegistry.Blend(definition, null, 0.0);
+            return definition == null ? null : EncounterEcology.fixed(definition);
         }
         return level.dimension() == Level.OVERWORLD
-                ? EcologyRegistry.INSTANCE.blend(level.getSeed(), position) : null;
+                ? EncounterEcology.geological(GeologicalRegistry.INSTANCE.sample(level, BlockPos.containing(position))) : null;
     }
 
     private void updateEncounters(MinecraftServer server, long now) {
@@ -480,15 +489,22 @@ final class DirectorRuntime {
                 suspend(encounter, now, "participants_offline");
                 continue;
             }
-            if (splitSeparatedEncounter(server, encounter, players, now, localityChildren)) {
+            // An escalation is one indivisible warning and admission, never one per split party.
+            if (encounter.boss == null && splitSeparatedEncounter(server, encounter, players, now, localityChildren)) {
                 iterator.remove();
+                continue;
+            }
+            if (encounter.boss != null && encounter.phase != DirectorPolicy.Phase.RECOVERY
+                    && players.stream().noneMatch(this::eligibleBossTarget)) {
+                beginRecovery(server, encounter, now); // Leaving the depths is a valid escape.
                 continue;
             }
             if (encounter.phase == DirectorPolicy.Phase.SUSPENDED) {
                 resumeIfPursuitAvailable(server, encounter, now);
                 continue;
             }
-            List<ServerPlayer> underground = encounter.pursuitPlayers(server, this::eligible);
+            List<ServerPlayer> underground = encounter.pursuitPlayers(server,
+                    encounter.boss == null ? this::eligible : this::eligibleBossTarget);
             if (underground.isEmpty() && encounter.phase != DirectorPolicy.Phase.RECOVERY) {
                 suspend(encounter, now, "no_eligible_pursuit");
                 continue;
@@ -551,6 +567,10 @@ final class DirectorRuntime {
                     }
                 }
                 continue;
+            }
+            if (encounter.phase == DirectorPolicy.Phase.RECOVERY && encounter.boss != null && now % 20 == 0
+                    && bossNear(server, players)) {
+                encounter.phaseUntil = now + BossPolicy.RECOVERY;
             }
             if (encounter.phase == DirectorPolicy.Phase.RECOVERY
                     && DirectorPolicy.transition(encounter.phase, now, encounter.phaseUntil,
@@ -628,8 +648,14 @@ final class DirectorRuntime {
         for (int attempt = 0; attempt < allowance; attempt++) {
             if (admissionAllowance(server) <= 0) break;
             Encounter encounter = active.get(DirectorPolicy.roundRobinIndex(roundRobinOffset, attempt, active.size()));
-            List<ServerPlayer> players = encounter.pursuitPlayers(server, this::eligible);
+            List<ServerPlayer> players = encounter.pursuitPlayers(server,
+                    encounter.boss == null ? this::eligible : this::eligibleBossTarget);
             if (players.isEmpty() || encounter.queuedSpawns <= 0 || encounter.packetTelegraphUntil >= 0L) continue;
+            if (encounter.boss != null && activeNear(server, players) != 0) continue;
+            if (encounter.boss == null && bossNear(server, players)) {
+                beginRecovery(server, encounter, now);
+                continue;
+            }
             BlockPos warnedApproach = encounter.packetTelegraphPosition;
             int warnedSector = encounter.packetTelegraphSector;
             if (warnedApproach == null) {
@@ -638,9 +664,10 @@ final class DirectorRuntime {
             }
             SpawnLocator.SpawnResult result = DirectorLineages.ownedBy(encounter.id, encounter.family, () ->
                     SpawnLocator.spawnAt(players.get(0).serverLevel(), players,
-                            encounter.blend, encounter.depth, random, warnedApproach,
+                            encounter.blend == null ? null : encounter.blend.fallback(), encounter.depth, random, warnedApproach,
                             !encounter.heavySpawnedInPacket && !DirectorLineages.hasHeavy(server, encounter.family),
-                            encounter.remainingBudget, entry -> entry.allowsPacketCount(
+                            encounter.remainingBudget, entry -> BossPolicy.accepts(encounter.boss, entry)
+                                    && entry.allowsPacketCount(
                                     selectedQuota(encounter.packetCounts, entry.entity()))
                                     && entry.allowsEncounterCount(
                                     selectedQuota(encounter.encounterCounts, entry.entity()),
@@ -658,7 +685,7 @@ final class DirectorRuntime {
                     encounter.profile.maximizeDirections(), true);
             registerMob(result.mob());
             mobEncounter.put(result.mob().getUUID(), encounter.id);
-            if (result.role() == EcologyDefinition.Role.HEAVY) encounter.heavySpawnedInPacket = true;
+            if (result.role().exclusive()) encounter.heavySpawnedInPacket = true;
             if (result.entity() != null) {
                 encounter.packetCounts.merge(result.entity(), 1, Integer::sum);
                 encounter.encounterCounts.merge(result.entity(), 1, Integer::sum);
@@ -670,7 +697,11 @@ final class DirectorRuntime {
                         "encounter", encounter.id, "family", encounter.family, "remaining_budget", encounter.remainingBudget));
             encounter.lastFailure = "none";
             encounter.lastSpawnHabitat = result.mob().getPersistentData().getString("DepthDirectorSpawnHabitat");
-            if (encounter.queuedSpawns > 0) {
+            if (encounter.boss != null) {
+                DirectorSavedData data = DirectorSavedData.get(server);
+                encounter.participants.forEach(id -> data.track(id).bossSpawned(now));
+                beginRecovery(server, encounter, now);
+            } else if (encounter.queuedSpawns > 0) {
                 if (!beginPacketTelegraph(players.get(0).serverLevel(), players, encounter, now, true)) {
                     suspend(encounter, now, "warned_approach_unavailable");
                 }
@@ -687,8 +718,16 @@ final class DirectorRuntime {
     }
 
     private void playWarning(ServerLevel level, List<ServerPlayer> players, Encounter encounter) {
+        if (encounter.boss != null) {
+            SoundEvent cue = ForgeRegistries.SOUND_EVENTS.getValue(BossPolicy.warning(encounter.boss));
+            if (cue != null) for (ServerPlayer player : players) {
+                player.playNotifySound(cue, SoundSource.HOSTILE, 1F, 0.85F);
+                WarningAdmission.publish(player, encounter.id, player.blockPosition());
+            }
+            return;
+        }
         List<ResourceLocation> sounds = encounter.blend == null ? List.of(new ResourceLocation("minecraft", "entity.zombie.ambient"))
-                : encounter.blend.choose(random).warningSounds();
+                : encounter.blend.warningSounds(random);
         if (sounds.isEmpty()) return;
         SpawnLocator.approach(level, players, random).ifPresent(position -> {
             SoundEvent sound = ForgeRegistries.SOUND_EVENTS.getValue(sounds.get(random.nextInt(sounds.size())));
@@ -734,9 +773,9 @@ final class DirectorRuntime {
     }
 
     private void playEcologySound(ServerLevel level, BlockPos position, Encounter encounter) {
-        List<ResourceLocation> sounds = encounter.blend == null
-                ? List.of(new ResourceLocation("minecraft", "entity.zombie.ambient"))
-                : encounter.blend.choose(random).warningSounds();
+        List<ResourceLocation> sounds = encounter.boss != null ? List.of(BossPolicy.warning(encounter.boss))
+                : encounter.blend == null ? List.of(new ResourceLocation("minecraft", "entity.zombie.ambient"))
+                : encounter.blend.warningSounds(random);
         if (sounds.isEmpty()) return;
         SoundEvent sound = ForgeRegistries.SOUND_EVENTS.getValue(sounds.get(random.nextInt(sounds.size())));
         if (sound != null) level.playSound(null, position, sound, SoundSource.HOSTILE,
@@ -802,7 +841,11 @@ final class DirectorRuntime {
         cancelPacketTelegraph(encounter);
         encounter.phaseUntil = now + encounter.profile.recoveryTicks();
         DirectorSavedData data = DirectorSavedData.get(server);
-        encounter.participants.forEach(player -> data.track(player).recoveryUntil(encounter.phaseUntil));
+        encounter.participants.forEach(player -> {
+            DirectorSavedData.Track track = data.track(player);
+            track.recoveryUntil(encounter.phaseUntil);
+            if (encounter.boss == null && encounter.spentBudget > 0) track.completedSurge();
+        });
     }
 
     private void restoreFrozenPressure(MinecraftServer server, Encounter encounter) {
@@ -857,6 +900,20 @@ final class DirectorRuntime {
             if (players.stream().anyMatch(player -> player.level() == entity.level() && player.distanceToSqr(entity) <= 96.0 * 96.0)) count++;
         }
         return count;
+    }
+
+    private boolean eligibleBossTarget(ServerPlayer player) {
+        return player.level().dimension() == Level.OVERWORLD && eligible(player) && depth(player) >= BossPolicy.MIN_DEPTH;
+    }
+
+    private boolean bossNear(MinecraftServer server, List<ServerPlayer> players) {
+        for (UUID id : directorMobs) {
+            Entity entity = findEntity(server, id);
+            if (entity == null || !entity.isAlive() || !BossPolicy.isBoss(ForgeRegistries.ENTITY_TYPES.getKey(entity.getType()))) continue;
+            for (ServerPlayer player : players)
+                if (player.level() == entity.level() && player.distanceToSqr(entity) <= 96.0 * 96.0) return true;
+        }
+        return false;
     }
 
     private boolean eligible(ServerPlayer player) {
@@ -948,7 +1005,8 @@ final class DirectorRuntime {
         private final UUID family;
         private final List<UUID> participants;
         private UUID pursuitTarget;
-        private final EcologyRegistry.Blend blend;
+        private final EncounterEcology blend;
+        private ResourceLocation boss;
         private final double depth;
         private final DirectorPolicy.Profile profile;
         private String lastSpawnHabitat = "none";
@@ -972,7 +1030,7 @@ final class DirectorRuntime {
         private final Map<ResourceLocation, Integer> packetCounts = new HashMap<>();
         private final Map<ResourceLocation, Integer> encounterCounts = new HashMap<>();
 
-        private Encounter(UUID id, List<UUID> participants, EcologyRegistry.Blend blend, double depth,
+        private Encounter(UUID id, List<UUID> participants, EncounterEcology blend, double depth,
                           DirectorPolicy.Profile profile, long phaseUntil) {
             this.id = id;
             this.family = id;
@@ -985,7 +1043,7 @@ final class DirectorRuntime {
             this.remainingBudget = profile.budgetPerPlayer() * participants.size();
         }
 
-        private Encounter(UUID id, UUID family, List<UUID> participants, EcologyRegistry.Blend blend, double depth,
+        private Encounter(UUID id, UUID family, List<UUID> participants, EncounterEcology blend, double depth,
                           DirectorPolicy.Profile profile, long phaseUntil, int remainingBudget, int spentBudget) {
             this.id = id;
             this.family = family;
@@ -1084,21 +1142,7 @@ final class DirectorRuntime {
         }
     }
 
-    private static DirectorPolicy.Profile profile(EcologyRegistry.Blend blend, double depth, RandomSource random) {
-        DirectorPolicy.ProfileSpec spec = DirectorPolicy.nativeSpec();
-        if (blend != null) {
-            EcologyDefinition primary = blend.primary();
-            EcologyDefinition secondary = blend.secondary() == null ? primary : blend.secondary();
-            spec = new DirectorPolicy.ProfileSpec(
-                    (int) Math.round(blend.mix(primary.warningMinimumSeconds(), secondary.warningMinimumSeconds())),
-                    (int) Math.round(blend.mix(primary.warningMaximumSeconds(), secondary.warningMaximumSeconds())),
-                    (int) Math.round(blend.mix(primary.surgeSeconds(), secondary.surgeSeconds())),
-                    (int) Math.round(blend.mix(primary.recoverySeconds(), secondary.recoverySeconds())),
-                    (int) Math.round(blend.mix(primary.deepBudgetPerPlayer(), secondary.deepBudgetPerPlayer())),
-                    (int) Math.round(blend.mix(primary.deepActiveTargetPerPlayer(), secondary.deepActiveTargetPerPlayer())),
-                    (int) Math.round(blend.mix(primary.packetIntervalTicks(), secondary.packetIntervalTicks())),
-                    primary.maximizeDirections() || secondary.maximizeDirections());
-        }
-        return DirectorPolicy.scaleProfile(spec, depth, random.nextDouble());
+    private static DirectorPolicy.Profile profile(EncounterEcology blend, double depth, RandomSource random) {
+        return DirectorPolicy.scaleProfile(blend == null ? DirectorPolicy.nativeSpec() : blend.spec(), depth, random.nextDouble());
     }
 }

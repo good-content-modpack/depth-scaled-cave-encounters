@@ -38,7 +38,9 @@ public final class DirectorSavedData extends SavedData {
     }
 
     public void reset(UUID player) {
-        tracks.remove(player);
+        Track previous = tracks.remove(player);
+        if (previous != null && previous.bossCooldownUntil > 0)
+            track(player).bossCooldownUntil = previous.bossCooldownUntil;
         setDirty();
     }
 
@@ -52,6 +54,8 @@ public final class DirectorSavedData extends SavedData {
             Track track = new Track();
             track.pressure = DepthMath.clamp(entry.getDouble("Pressure"), 0.0, 1.0);
             track.recoveryUntil = entry.getLong("RecoveryUntil");
+            track.bossCooldownUntil = entry.getLong("BossCooldownUntil");
+            track.completedSurge = entry.getBoolean("CompletedSurge");
             track.probeFailures = entry.getInt("ProbeFailures");
             track.jitter = entry.contains("Jitter") ? DepthMath.clamp(entry.getDouble("Jitter"), 0.0, 1.0) : 0.5;
             track.injuryRelief = Math.max(0.0, entry.getDouble("InjuryRelief"));
@@ -72,6 +76,8 @@ public final class DirectorSavedData extends SavedData {
             entry.putUUID("Player", player);
             entry.putDouble("Pressure", track.pressure);
             entry.putLong("RecoveryUntil", track.recoveryUntil);
+            entry.putLong("BossCooldownUntil", track.bossCooldownUntil);
+            entry.putBoolean("CompletedSurge", track.completedSurge);
             entry.putInt("ProbeFailures", track.probeFailures);
             entry.putDouble("Jitter", track.jitter);
             entry.putDouble("InjuryRelief", track.injuryRelief);
@@ -89,6 +95,15 @@ public final class DirectorSavedData extends SavedData {
     public static final class Track {
         private double pressure;
         private long recoveryUntil;
+        private long bossCooldownUntil;
+        private boolean completedSurge;
+
+        boolean bossReady(long now) { return completedSurge && now >= bossCooldownUntil; }
+        void completedSurge() { completedSurge = true; }
+        void bossSpawned(long now) {
+            bossCooldownUntil = now + BossPolicy.COOLDOWN;
+            completedSurge = false;
+        }
         private int probeFailures;
         private double jitter = 0.5;
         private double injuryRelief;

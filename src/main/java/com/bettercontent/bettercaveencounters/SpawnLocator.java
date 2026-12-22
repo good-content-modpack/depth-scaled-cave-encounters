@@ -235,7 +235,7 @@ final class SpawnLocator {
         if (entry == null) return null;
         EntityType<?> type = ForgeRegistries.ENTITY_TYPES.getValue(entry.entity());
         return type != null && authoredCategoryAllowed(type, entry)
-                ? new Selection(type, entry.entity(), entry.cost(), entry.role()) : null;
+                ? new Selection(type, entry.entity(), entry.cost(), entry.role(), ecology.id().toString()) : null;
     }
 
     private static boolean authoredCategoryAllowed(EntityType<?> type, EcologyDefinition.Entry entry) {
@@ -351,11 +351,7 @@ final class SpawnLocator {
             return new CandidateValidation(Optional.empty(), rejection);
         }
     }
-    private record Selection(EntityType<?> type, ResourceLocation entity, int cost, EcologyDefinition.Role role, String habitat) {
-        Selection(EntityType<?> type, ResourceLocation entity, int cost, EcologyDefinition.Role role) {
-            this(type, entity, cost, role, "legacy_noise");
-        }
-    }
+    private record Selection(EntityType<?> type, ResourceLocation entity, int cost, EcologyDefinition.Role role, String habitat) {}
     record SpawnResult(boolean spawned, Mob mob, ResourceLocation entity, int cost, EcologyDefinition.Role role,
                        boolean terminal, ResourceLocation selectedEntity, boolean nativeReplacement, UUID paidRoot) {
         SpawnResult(boolean spawned, Mob mob, ResourceLocation entity, int cost, EcologyDefinition.Role role) {
