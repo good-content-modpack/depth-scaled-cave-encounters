@@ -357,7 +357,24 @@ public final class GeologicalWorldGameTests {
             }
             if (step == 3 && now >= deadline) {
                 helper.assertTrue(!killVictim.isAlive(), "actual native Dread attack must kill its victim");
-                helper.assertTrue(!offspring.isEmpty(), "commander-backed Dread kill must use the causal conversion hook");
+                helper.assertTrue(killVictim.getLastHurtByMob() == current, "Dread actor must own the lethal attack");
+                // I&F beta-5 defines onKillEntity but no class in its archive calls it. Exercise
+                // the actual wrapped callback, not a manufactured child or a second attack.
+                boolean automatic = !offspring.isEmpty();
+                observations.put(currentId + ":automatic_kill_callback", automatic);
+                if (!automatic) {
+                    try { current.getClass().getMethod("onKillEntity", net.minecraft.world.entity.LivingEntity.class)
+                            .invoke(current, killVictim); }
+                    catch (ReflectiveOperationException failure) { throw new IllegalStateException("Pinned Dread kill API changed", failure); }
+                }
+                // Beast and Scuttler override getCommander() to always return null in beta-5.
+                boolean converts = currentId.getPath().equals("dread_thrall");
+                try {
+                    Object resolved = current.getClass().getMethod("getCommander").invoke(current);
+                    helper.assertTrue(resolved == (converts ? commander : null), "native commander mismatch for " + currentId);
+                } catch (ReflectiveOperationException failure) { throw new IllegalStateException("Pinned commander API changed", failure); }
+                helper.assertTrue(converts ? offspring.size() == 1 && offspring.values().stream().allMatch(SpawnLocator::isDirectorMob)
+                                : offspring.isEmpty(), "Dread conversion did not respect native commander and causal ownership for " + currentId);
                 helper.assertTrue(!SpawnLocator.isDirectorMob(commander) && !SpawnLocator.isDirectorMob(killVictim), "unowned commander/victim must remain unmarked");
                 current.hurt(level.damageSources().genericKill(), Float.MAX_VALUE);
                 step = 2; deadline = now + 260; return;
