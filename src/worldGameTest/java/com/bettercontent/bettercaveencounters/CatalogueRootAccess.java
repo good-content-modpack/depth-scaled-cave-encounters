@@ -17,6 +17,48 @@ public final class CatalogueRootAccess {
                 || CatalogueRootAccess.class.getModule() != owner || CatalogueRootAccount.class.getModule() != owner)
             throw new IllegalStateException("Paid catalogue authority must remain in the owning nonshipping fixture module");
     }
+    // The standalone suite keeps its six native catalogues, but uses real bound rock tags and
+    // the production sampler. The companion geology suite loads all ten shipping pack definitions.
+    public static void installCadenceGeology(List<EcologyDefinition> ecologies) {
+        var resources = new java.util.LinkedHashMap<ResourceLocation, com.google.gson.JsonElement>();
+        var policies = resource("director_lineage_policies/native").getAsJsonObject("actors");
+        for (EcologyDefinition ecology : ecologies) {
+            var profile = resource("director_ecologies/" + ecology.id().getPath());
+            profile.remove("noise_scale");
+            profile.addProperty("maximize_directions", ecology.maximizeDirections());
+            var roster = profile.remove("roster").getAsJsonArray();
+            for (var raw : roster) {
+                var entry = raw.getAsJsonObject();
+                String id = entry.get("entity").getAsString();
+                if (policies.has(id)) entry.add("offspring", policies.get(id));
+                // Shared species must have a single limit across geological habitats. Use the stricter cap.
+                if (id.equals("minecraft:spider")) entry.addProperty("maximum_per_encounter", 12);
+            }
+            var root = new com.google.gson.JsonObject();
+            root.addProperty("schema_version", 2);
+            root.addProperty("raw_rock_tag", "better_cave_encounters_world_tests:" + ecology.id().getPath());
+            root.add("encounter", profile);
+            root.add("director", roster);
+            resources.put(ecology.id(), root);
+        }
+        GeologicalRegistry.INSTANCE.apply(resources, null, null);
+        GeologicalRegistry.INSTANCE.publishBoundTags();
+        if (!GeologicalRegistry.INSTANCE.definitions().keySet().equals(resources.keySet()))
+            throw new IllegalStateException("Cadence geology rejected: " + GeologicalRegistry.INSTANCE.reloadFailure());
+    }
+
+    private static com.google.gson.JsonObject resource(String name) {
+        try (var in = CatalogueRootAccess.class.getResourceAsStream("/data/better_cave_encounters/" + name + ".json")) {
+            return com.google.gson.JsonParser.parseString(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+        } catch (java.io.IOException ex) { throw new IllegalStateException(name, ex); }
+    }
+
+    public static net.minecraft.world.level.block.state.BlockState rock(ResourceLocation id) {
+        var tag = GeologicalRegistry.INSTANCE.definitions().get(id).rocks();
+        return net.minecraftforge.registries.ForgeRegistries.BLOCKS.getValues().stream()
+                .map(net.minecraft.world.level.block.Block::defaultBlockState).filter(state -> state.is(tag)).findFirst().orElseThrow();
+    }
+
     public record Outcome(boolean spawned, Mob mob, ResourceLocation entity, ResourceLocation selectedEntity,
                           UUID paidRoot, boolean nativeReplacement, boolean paidAndSameFamily) {}
     public static Outcome spawnAt(ServerLevel level, List<ServerPlayer> players, EcologyRegistry.Blend blend,

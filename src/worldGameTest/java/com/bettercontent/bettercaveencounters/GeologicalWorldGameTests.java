@@ -199,6 +199,12 @@ public final class GeologicalWorldGameTests {
         private void registryContract() {
             Set<ResourceLocation> seen = new HashSet<>();
             for (GeologicalDefinition habitat : habitats) {
+                helper.assertTrue(habitat.encounter() != null && habitat.director().stream().anyMatch(e -> e.roster().role() == EcologyDefinition.Role.HEAVY)
+                        && habitat.director().stream().anyMatch(e -> e.roster().role() == EcologyDefinition.Role.BOSS),
+                        "every pack habitat requires its own profile, heavy and boss: " + habitat.id());
+                var pure = EncounterEcology.geological(new GeologicalRegistry.Sample(Map.of(habitat, 125), 125, "none"));
+                helper.assertTrue(pure.label().equals(habitat.id().toString()) && pure.spec().deepBudgetPerPlayer() == habitat.encounter().deepBudgetPerPlayer()
+                        && pure.warningSounds(RandomSource.create(1)).equals(habitat.encounter().warningSounds()), "geology owns budget and audio");
                 var former = inputs.getAsJsonObject("habitats").getAsJsonObject(habitat.id().getPath());
                 ResourceLocation tag = new ResourceLocation(former.get("raw_rock_tag").getAsString());
                 helper.assertTrue(tag.equals(habitat.rocks().location()), "wrong rock tag for " + habitat.id());
@@ -265,7 +271,8 @@ public final class GeologicalWorldGameTests {
             paint(habitat);
             DirectorRuntime.INSTANCE.reset();
             family = UUID.randomUUID(); offspring.clear();
-            EcologyRegistry.Blend deliberatelyUnrelatedTiming = EcologyRegistry.INSTANCE.blend(level.getSeed(), center.getCenter());
+            EcologyRegistry.Blend deliberatelyUnrelatedTiming = EncounterEcology.geological(
+                    new GeologicalRegistry.Sample(Map.of(), 0, "insufficient_mapped_rock")).fallback();
             SpawnLocator.SpawnResult result = DirectorLineages.ownedBy(new UUID(0, 0), family, () ->
                     SpawnLocator.spawnAt(level, List.of(player), deliberatelyUnrelatedTiming, 0, RandomSource.create(0xBADC0DEL + index + attempts),
                             candidate, true, 128, e -> e.entity().equals(currentId)));
@@ -276,7 +283,7 @@ public final class GeologicalWorldGameTests {
             helper.assertTrue(current.getTarget() == player && SpawnLocator.isDirectorMob(current), "Director targeting/provenance missing for " + currentId);
             helper.assertTrue(level.noCollision(current) && level.getWorldBorder().isWithinBounds(current.getBoundingBox()), "finalized hitbox must fit");
             helper.assertTrue(current.getPersistentData().getString("DepthDirectorSpawnHabitat").equals(habitat.id().toString()), "local geology/depth must override unrelated timing blend and shallow encounter depth");
-            if (entry.roster().role() == EcologyDefinition.Role.HEAVY)
+            if (entry.roster().role().exclusive())
                 helper.assertTrue(DirectorLineages.hasHeavy(level.getServer(), family), "family heavy must be recorded at insertion");
             explosionBlocks.clear(); moved = projectile = grapple = dug = exploded = unloadVerified = false; nativeAttacks = 0;
             if (currentId.toString().equals("iceandfire:troll"))
@@ -343,8 +350,9 @@ public final class GeologicalWorldGameTests {
                 current = (Mob) restored;
                 helper.assertTrue(level.addFreshEntity(current), "unloaded marked mob must reinsert without a new root charge");
                 helper.assertTrue(SpawnLocator.isDirectorMob(current) && current.getTarget() == player, "reload must restore pursuit binding");
-                if (currentId.toString().equals("iceandfire:troll") || currentId.toString().equals("born_in_chaos_v1:fallen_chaos_knight"))
+                if (GeologicalRegistry.INSTANCE.isHeavy(currentId))
                     helper.assertTrue(DirectorLineages.hasHeavy(level.getServer(), family), "heavy identity lost across unload/reload");
+                if (currentId.equals(BossPolicy.LIFESTEALER)) current.setHealth(current.getMaxHealth() * .3F);
                 unloadVerified = true; step = 0; return;
             }
             if (step == 3 && now >= deadline) {
@@ -446,7 +454,14 @@ public final class GeologicalWorldGameTests {
         public void offspring(com.bettercontent.bettercompatfixes.api.event.MobOffspringAdmissionEvent event) {
             if (currentId == null || !(event.parent() instanceof Mob parent) || !SpawnLocator.isDirectorMob(parent)) return;
             event.onCompletion(inserted -> {
-                if (inserted) { countAdmission(); offspring.put(event.child().getUUID(), event.child()); }
+                if (inserted) {
+                    countAdmission(); offspring.put(event.child().getUUID(), event.child());
+                    if (currentId.equals(BossPolicy.LIFESTEALER)) {
+                        helper.assertTrue(BossPolicy.TRUE_FORM.equals(ForgeRegistries.ENTITY_TYPES.getKey(event.child().getType()))
+                                && SpawnLocator.isDirectorMob(event.child()), "transformation lost ownership");
+                        current = event.child();
+                    }
+                }
             });
         }
         @SubscribeEvent(priority = EventPriority.HIGH) public void joined(EntityJoinLevelEvent event) {
@@ -501,15 +516,17 @@ public final class GeologicalWorldGameTests {
                     .withOptionalParameter(LootContextParams.LAST_DAMAGE_PLAYER, player).create(LootContextParamSets.ENTITY);
             var sentinel = level.getServer().getLootData().getLootTable(new ResourceLocation(DepthDirectorWorldTestMod.MOD_ID, "policy_sentinel"));
             Set<ResourceLocation> dropped = new HashSet<>(); sentinel.getRandomItems(parameters).forEach(s -> dropped.add(ForgeRegistries.ITEMS.getKey(s.getItem())));
-            helper.assertTrue(dropped.contains(new ResourceLocation("cataclysm:ancient_metal_ingot")) && dropped.contains(new ResourceLocation("cataclysm:black_steel_ingot")), "native material exports must survive the actual global loot policy");
+            helper.assertTrue(dropped.contains(BossPolicy.bic("lifestealer_bone")) && dropped.contains(BossPolicy.bic("nightmare_claw")), "native material exports must survive the actual global loot policy");
             helper.assertTrue(!dropped.contains(new ResourceLocation("minecraft:netherite_ingot")) && !dropped.contains(new ResourceLocation("minecraft:elytra")), "actual KubeJS/LootJS policy must remove sentinel forbidden loot");
-            Map<String, String> rewards = Map.of("aptrgangr", "strange_key", "coralssus", "coral_chunk", "ignited_revenant", "burning_ashes", "the_prowler", "redstone", "ender_golem", "void_core", "kobolediator", "ancient_metal_ingot");
-            rewards.forEach((actor, reward) -> {
-                var table = level.getServer().getLootData().getLootTable(new ResourceLocation("cataclysm", "entities/" + actor));
-                ResourceLocation expected = new ResourceLocation(reward.equals("redstone") ? "minecraft" : "cataclysm", reward);
+            Map<String, String> rewards = Map.of("nightmare_claw", "nightmare_stalker", "monster_skin", "nightmare_stalker",
+                    "lifestealer_bone", "lifestealer_true_form", "lifestealer_skull", "lifestealer_true_form",
+                    "missionary_hat_helmet", "missioner", "orbofthe_summoner", "missioner");
+            rewards.forEach((reward, actor) -> {
+                var table = level.getServer().getLootData().getLootTable(BossPolicy.bic("entities/" + actor));
+                ResourceLocation expected = BossPolicy.bic(reward);
                 boolean found = false;
                 for (int n = 0; n < 2_048 && !found; n++) found = table.getRandomItems(parameters).stream().anyMatch(s -> ForgeRegistries.ITEMS.getKey(s.getItem()).equals(expected));
-                helper.assertTrue(found, "native Cataclysm reward path disappeared: " + actor + "/" + expected);
+                helper.assertTrue(found, "native BiC reward path disappeared: " + actor + "/" + expected);
             });
             observations.put("loot_policy_and_six_reward_paths", "observed");
         }

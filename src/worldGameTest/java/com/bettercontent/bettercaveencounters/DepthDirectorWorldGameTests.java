@@ -115,12 +115,17 @@ public final class DepthDirectorWorldGameTests {
         }
 
         void buildCohortWorld() {
+            CatalogueRootAccess.installCadenceGeology(ecologies);
             for (EcologyDefinition ecology : ecologies) {
+                var rock = CatalogueRootAccess.rock(ecology.id());
                 for (int y : DEPTHS) {
                     BlockPos center = findPureTerritory(ecology.id(), y);
                     reserved.add(center);
                     planned.add(new PlannedCohort(ecology, y, center));
                     buildArena(level, center);
+                    // Both the pressure anchor and warned spawn corridors need mapped samples.
+                    for (int dx = -72; dx <= 72; dx++) for (int dz = -72; dz <= 72; dz++)
+                        set(level, center.offset(dx, -2, dz), rock);
                 }
             }
             surfaceCenter = findSurfacePosition();
@@ -304,9 +309,7 @@ public final class DepthDirectorWorldGameTests {
                 if (horizontalDistanceSquared(candidate, template) < 512.0 * 512.0) continue;
                 if (reserved.stream().anyMatch(other -> horizontalDistanceSquared(candidate, other)
                         < ARENA_SEPARATION_SQUARED)) continue;
-                EcologyRegistry.Blend blend = EcologyRegistry.INSTANCE.blend(level.getSeed(),
-                        new Vec3(candidate.getX() + 0.5, y, candidate.getZ() + 0.5));
-                if (blend != null && ecology.equals(blend.primary().id()) && blend.secondary() == null) return candidate;
+                return candidate; // Isolation comes from distance; the physical floor provides the ecology.
             }
             throw new IllegalStateException("could not locate an isolated pure natural territory for " + ecology + " at Y " + y);
         }
@@ -351,8 +354,10 @@ public final class DepthDirectorWorldGameTests {
             private void tick(long now) {
                 hold(player, center);
                 String inspection = ProductionAccess.inspect(player);
-                helper.assertTrue(ecology.id().toString().equals(field(inspection, "ecology")),
-                        label() + " left its pure natural territory: " + inspection);
+                helper.assertTrue(ecology.id().toString().equals(field(inspection, "ecology"))
+                                && "geology".equals(field(inspection, "ecology_source"))
+                                && "none".equals(field(inspection, "geology_fallback")),
+                        label() + " left its mapped geological territory: " + inspection);
                 helper.assertTrue(track.probeFailures() < 3,
                         label() + " failed three real route probes: " + inspection);
 
@@ -410,6 +415,8 @@ public final class DepthDirectorWorldGameTests {
                             label() + " spawned a forbidden base zombie/skeleton: " + entity);
                     helper.assertTrue(mob.getTarget() == player,
                             label() + " spawn did not target its isolated registered player: " + entity);
+                    helper.assertTrue(ecology.id().toString().equals(mob.getPersistentData().getString("DepthDirectorSpawnHabitat")),
+                            label() + " admitted an unmapped or foreign spawn: " + entity);
                     assertProvenance(mob, label() + " first packet");
                 }
                 complete = true;

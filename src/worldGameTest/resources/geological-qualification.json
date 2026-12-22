@@ -46,14 +46,6 @@
       "coordinate": "worldtest.enderman:endermanoverhaul-forge-1.20.1-1.0.4:yjxych8u@jar"
     },
     {
-      "pin": "test-support/cave-encounters/cataclysm.pw.toml",
-      "coordinate": "curse.maven:cataclysm-551586:8246047"
-    },
-    {
-      "pin": "test-support/cave-encounters/lionfishapi.pw.toml",
-      "coordinate": "curse.maven:lionfishapi-1001614:8095554"
-    },
-    {
       "pin": "mods/alexs-caves.pw.toml",
       "coordinate": "curse.maven:alexs-caves-924854:5848216"
     },
@@ -147,12 +139,12 @@
   "additions": [
     "alexscaves:corrodent",
     "born_in_chaos_v1:fallen_chaos_knight",
-    "cataclysm:draugr",
-    "cataclysm:elite_draugr",
-    "cataclysm:endermaptera",
-    "cataclysm:koboleton",
-    "cataclysm:royal_draugr",
-    "cataclysm:the_watcher",
+    "born_in_chaos_v1:lifestealer",
+    "born_in_chaos_v1:missioner",
+    "born_in_chaos_v1:nightmare_stalker",
+    "born_in_chaos_v1:skeleton_thrasher",
+    "born_in_chaos_v1:seared_spirit",
+    "endermanoverhaul:end_islands_enderman",
     "goety:bone_spider",
     "goety:border_wraith",
     "goety:crypt_slime",
@@ -160,13 +152,15 @@
     "iceandfire:dread_beast",
     "iceandfire:dread_scuttler",
     "iceandfire:dread_thrall",
-    "iceandfire:ghost",
+    "quark:forgotten",
     "iceandfire:troll",
     "twilightforest:kobold",
     "twilightforest:pinch_beetle",
     "twilightforest:slime_beetle"
   ],
   "reproductive_actors": {
+    "born_in_chaos_v1:lifestealer": {"credits": 1},
+    "born_in_chaos_v1:missioner": {"credits": 8},
     "born_in_chaos_v1:zombie_clown": {
       "credits": 3,
       "children": {
@@ -288,7 +282,7 @@
       "former_ordinary": [
         "endermanoverhaul:cave_enderman",
         "minecraft:endermite",
-        "cataclysm:endermaptera"
+        "minecraft:spider"
       ]
     },
     "ochre_tombs": {
@@ -296,8 +290,8 @@
       "former_ordinary": [
         "goety:rattled",
         "goety:frayed",
-        "cataclysm:koboleton",
-        "cataclysm:draugr"
+        "born_in_chaos_v1:door_knight",
+        "goety:haunted_armor"
       ]
     },
     "red_hunting_grounds": {

@@ -3,7 +3,7 @@
   "pools": [
     {"rolls": 1, "entries": [{"type": "minecraft:item", "name": "minecraft:netherite_ingot"}]},
     {"rolls": 1, "entries": [{"type": "minecraft:item", "name": "minecraft:elytra"}]},
-    {"rolls": 1, "entries": [{"type": "minecraft:item", "name": "cataclysm:ancient_metal_ingot"}]},
-    {"rolls": 1, "entries": [{"type": "minecraft:item", "name": "cataclysm:black_steel_ingot"}]}
+    {"rolls": 1, "entries": [{"type": "minecraft:item", "name": "born_in_chaos_v1:lifestealer_bone"}]},
+    {"rolls": 1, "entries": [{"type": "minecraft:item", "name": "born_in_chaos_v1:nightmare_claw"}]}
   ]
 }
