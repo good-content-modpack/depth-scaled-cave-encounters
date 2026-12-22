@@ -37,6 +37,16 @@ public final class DirectorLineages extends SavedData {
     private static final UUID NONE = new UUID(0, 0);
     private static final ThreadLocal<Owner> OWNER = new ThreadLocal<>();
     private final Map<UUID, Family> lineages = new LinkedHashMap<>();
+    private final Map<UUID, Family> finishing = new LinkedHashMap<>();
+
+    @SubscribeEvent public static void finishRemovals(net.minecraftforge.event.TickEvent.ServerTickEvent event) {
+        if (event.phase != net.minecraftforge.event.TickEvent.Phase.END) return;
+        DirectorLineages data = get(event.getServer());
+        data.finishing.forEach((id, family) -> {
+            if (!family.pending && family.members.isEmpty()) data.lineages.remove(id, family);
+        });
+        data.finishing.clear();
+    }
     private int pendingRoots;
     private int pendingChildren;
     private String lastFailure = "none";
@@ -150,7 +160,13 @@ public final class DirectorLineages extends SavedData {
         family.members.remove(entity.getUUID());
         family.heavies.remove(entity.getUUID());
         family.dead.remove(entity.getUUID());
-        if (!family.pending && family.members.isEmpty()) data.lineages.remove(family.id);
+        if (!family.pending && family.members.isEmpty()) {
+            // BiC runs death summons after remove(KILLED) in the same causal tick. Keep the
+            // original finite credits available until that tick ends, never re-adopt the corpse.
+            if (com.bettercontent.bettercompatfixes.api.CausalMobSpawns.actor() == entity)
+                data.finishing.put(family.id, family);
+            else data.lineages.remove(family.id);
+        }
         data.setDirty();
     }
 
