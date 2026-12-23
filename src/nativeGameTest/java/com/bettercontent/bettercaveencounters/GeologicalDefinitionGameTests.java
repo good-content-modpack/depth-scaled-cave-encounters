@@ -2,6 +2,17 @@ package com.bettercontent.bettercaveencounters;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.mojang.authlib.GameProfile;
+import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import io.netty.channel.embedded.EmbeddedChannel;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.Connection;
+import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.block.Blocks;
+import java.util.List;
+import java.util.UUID;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.resources.ResourceLocation;
@@ -53,7 +64,79 @@ public final class GeologicalDefinitionGameTests {
         rejectsIllegalArgument(helper, () -> GeologicalDefinition.parse(ID, heavy), "ordinary heavy");
         JsonObject condition = valid(); condition.getAsJsonArray("ordinary").get(0).getAsJsonObject().addProperty("condition", "rock_color_is_cold");
         rejectsIllegalArgument(helper, () -> GeologicalDefinition.parse(ID, condition), "unknown condition");
-        helper.succeed();
+        checkOperatorCommands(helper);
+    }
+
+    // Exercise the registered tree in the nonshipping native fixture with a live server and an isolated player.
+    private static void checkOperatorCommands(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var server = level.getServer();
+        var player = new ServerPlayer(server, level, new GameProfile(UUID.randomUUID(), "DebugDirector"));
+        var connection = new Connection(PacketFlow.SERVERBOUND);
+        var channel = new EmbeddedChannel(connection);
+        server.getPlayerList().placeNewPlayer(connection, player);
+        player.setGameMode(GameType.SURVIVAL);
+        var pos = helper.absolutePos(new BlockPos(1, 1, 1));
+        var roof = pos.above(12);
+        var original = level.getBlockState(roof);
+        level.setBlockAndUpdate(roof, Blocks.STONE.defaultBlockState());
+        player.setNoGravity(true);
+        player.setInvulnerable(true);
+        player.moveTo(pos.getX() + .5, pos.getY(), pos.getZ() + .5);
+        var neighbor = new ServerPlayer(server, level, new GameProfile(UUID.randomUUID(), "CaveNeighbor"));
+        var secondConnection = new Connection(PacketFlow.SERVERBOUND);
+        var secondChannel = new EmbeddedChannel(secondConnection);
+        server.getPlayerList().placeNewPlayer(secondConnection, neighbor);
+        neighbor.setGameMode(GameType.SURVIVAL);
+        neighbor.setNoGravity(true);
+        neighbor.setInvulnerable(true);
+        var secondRoof = roof.east(3);
+        var previousRoof = level.getBlockState(secondRoof);
+        level.setBlockAndUpdate(secondRoof, Blocks.STONE.defaultBlockState());
+        neighbor.moveTo(pos.getX() + 3.5, pos.getY(), pos.getZ() + .5);
+        var source = player.createCommandSourceStack().withPermission(2).withSuppressedOutput();
+        var dispatcher = server.getCommands().getDispatcher();
+        var data = DirectorSavedData.get(server);
+        data.track(player.getUUID()).pressure(.45);
+        var runtime = DirectorRuntime.INSTANCE;
+        java.util.function.ToIntFunction<String> command = name -> {
+            try { return dispatcher.execute("depthdirector " + name, source); }
+            catch (CommandSyntaxException error) { throw new AssertionError(error); }
+        };
+        helper.assertTrue(!dispatcher.getRoot().getChild("depthdirector").canUse(source.withPermission(0)), "Non-operator access");
+        for (String name : List.of("help", "status", "inspect", "start", "stop", "gauntlet", "pause", "list")) {
+            helper.assertTrue(command.applyAsInt(name) == 1, "Failed command: " + name);
+        }
+        helper.runAfterDelay(21, () -> {
+            helper.assertTrue(runtime.status(player).contains("pressure=0.000") && command.applyAsInt("advance") == 0,
+                    "Paused pressure advanced");
+            helper.assertTrue(command.applyAsInt("resume") == 1 && command.applyAsInt("advance") == 1, "Resume/advance failed");
+        });
+        helper.runAfterDelay(43, () -> {
+            try {
+                helper.assertTrue(runtime.status(player).contains("phase=warning"), "Expected native warning: " + runtime.status(player));
+                helper.assertTrue(runtime.inspect(player).contains("participants=1") && !runtime.isParticipant(neighbor)
+                        && command.applyAsInt("stop CaveNeighbor") == 0, "Nearby player was pulled into the debug run");
+                double ordinary = data.peekTrack(neighbor.getUUID()).pressure();
+                helper.assertTrue(ordinary > 0 && ordinary < .02, "Nearby pressure did not follow ordinary pacing: " + ordinary);
+                runtime.persist(server);
+                helper.assertTrue(data.encounters().getList("List", net.minecraft.nbt.Tag.TAG_COMPOUND).isEmpty(),
+                        "Transient encounter entered saved data");
+                helper.assertTrue(command.applyAsInt("inspect") == 1 && command.applyAsInt("stop") == 1
+                        && command.applyAsInt("stop") == 0, "Stop must require a debug run");
+                helper.assertTrue(!runtime.isParticipant(player) && data.peekTrack(player.getUUID()).pressure() == .45,
+                        "Debug command changed saved player pressure or left ownership behind");
+                helper.succeed();
+            } finally {
+                runtime.stopDebug(server, player.getUUID());
+                server.getPlayerList().remove(player);
+                server.getPlayerList().remove(neighbor);
+                channel.finishAndReleaseAll();
+                secondChannel.finishAndReleaseAll();
+                level.setBlockAndUpdate(roof, original);
+                level.setBlockAndUpdate(secondRoof, previousRoof);
+            }
+        });
     }
 
     // Assertion adapter only: unexpected exceptions/errors propagate; no bootstrap is attempted here.

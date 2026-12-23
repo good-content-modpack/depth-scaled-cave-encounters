@@ -98,6 +98,17 @@ public final class DirectorSavedData extends SavedData {
         private long bossCooldownUntil;
         private boolean completedSurge;
 
+        Track debugCopy() {
+            Track copy = new Track();
+            copy.recoveryUntil = recoveryUntil;
+            copy.bossCooldownUntil = bossCooldownUntil;
+            copy.completedSurge = completedSurge;
+            copy.jitter = jitter;
+            copy.injuryRelief = injuryRelief;
+            copy.lastObservedMaims = lastObservedMaims;
+            return copy;
+        }
+
         boolean bossReady(long now) { return completedSurge && now >= bossCooldownUntil; }
         void completedSurge() { completedSurge = true; }
         void bossSpawned(long now) {

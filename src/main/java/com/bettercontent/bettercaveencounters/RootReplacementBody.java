@@ -45,10 +45,10 @@ final class RootReplacementBody {
                 || !level.getWorldBorder().isWithinBounds(mob.getBoundingBox())) return null;
         return nearest;
     }
-    /** Typed NBT snapshot is restricted to the four existing Cave-owned initialization keys. */
+    /** Roll back only Cave-owned initialization keys, including transient debug provenance. */
     static final class OwnedDataSnapshot {
         private static final List<String> KEYS = List.of("DepthDirectorSpawned", "DepthDirectorTarget",
-                "DepthDirectorLineage", "DepthDirectorSpawnHabitat");
+                "DepthDirectorLineage", "DepthDirectorSpawnHabitat", DirectorDebugRun.MOB_TAG);
         private final Map<String, Tag> values = new HashMap<>();
         OwnedDataSnapshot(CompoundTag data) {
             for (String key : KEYS) {

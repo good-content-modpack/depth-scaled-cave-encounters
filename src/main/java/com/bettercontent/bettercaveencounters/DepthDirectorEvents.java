@@ -1,8 +1,5 @@
 package com.bettercontent.bettercaveencounters;
 
-import net.minecraft.commands.Commands;
-import net.minecraft.commands.arguments.EntityArgument;
-import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.MobSpawnType;
@@ -32,7 +29,10 @@ public final class DepthDirectorEvents {
 
     @SubscribeEvent
     public static void serverTick(TickEvent.ServerTickEvent event) {
-        if (event.phase == TickEvent.Phase.END && DirectorConfig.ENABLED.get()) {
+        if (event.phase != TickEvent.Phase.END) return;
+        if (!DirectorConfig.ENABLED.get()) {
+            DirectorRuntime.INSTANCE.stopDebugRuns(event.getServer());
+        } else {
             DirectorRuntime.INSTANCE.tick(event.getServer());
             WaterwayDirector.INSTANCE.tick(event.getServer());
         }
@@ -54,6 +54,12 @@ public final class DepthDirectorEvents {
     @SubscribeEvent
     public static void entityJoined(EntityJoinLevelEvent event) {
         if (!event.getLevel().isClientSide() && event.getEntity() instanceof Mob mob) {
+            if (mob.getPersistentData().hasUUID(DirectorDebugRun.MOB_TAG)
+                    && !DirectorRuntime.INSTANCE.debugEncounter(mob.getPersistentData().getUUID(DirectorDebugRun.MOB_TAG))) {
+                event.setCanceled(true);
+                mob.discard();
+                return;
+            }
             DirectorRuntime.INSTANCE.registerMob(mob);
         }
     }
@@ -84,6 +90,7 @@ public final class DepthDirectorEvents {
     @SubscribeEvent
     public static void playerChangedDimension(PlayerEvent.PlayerChangedDimensionEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
+            DirectorRuntime.INSTANCE.stopDebug(player.server, player.getUUID());
             DirectorRuntime.INSTANCE.dimensionChanged(player.getUUID(), event.getFrom().location(),
                     player.serverLevel().dimension().location());
         }
@@ -92,12 +99,14 @@ public final class DepthDirectorEvents {
     @SubscribeEvent
     public static void playerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
+            DirectorRuntime.INSTANCE.stopDebug(player.server, player.getUUID());
             DirectorRuntime.INSTANCE.playerLoggedOut(player.getUUID());
         }
     }
 
     @SubscribeEvent
     public static void serverStopping(ServerStoppingEvent event) {
+        DirectorRuntime.INSTANCE.stopDebugRuns(event.getServer());
         DirectorRuntime.INSTANCE.persist(event.getServer());
     }
 
@@ -109,23 +118,6 @@ public final class DepthDirectorEvents {
 
     @SubscribeEvent
     public static void registerCommands(RegisterCommandsEvent event) {
-        event.getDispatcher().register(Commands.literal("depthdirector").requires(source -> source.hasPermission(2))
-                .then(Commands.literal("inspect").executes(context -> {
-                    ServerPlayer player = context.getSource().getPlayerOrException();
-                    if (!DirectorRuntime.INSTANCE.isParticipant(player)) {
-                        context.getSource().sendFailure(Component.literal("player is not an active encounter participant"));
-                        return 0;
-                    }
-                    context.getSource().sendSuccess(() -> Component.literal(DirectorRuntime.INSTANCE.inspect(player)), false);
-                    return 1;
-                }).then(Commands.argument("player", EntityArgument.player()).executes(context -> {
-                    ServerPlayer player = EntityArgument.getPlayer(context, "player");
-                    if (!DirectorRuntime.INSTANCE.isParticipant(player)) {
-                        context.getSource().sendFailure(Component.literal("player is not an active encounter participant"));
-                        return 0;
-                    }
-                    context.getSource().sendSuccess(() -> Component.literal(DirectorRuntime.INSTANCE.inspect(player)), false);
-                    return 1;
-                }))));
+        DirectorCommands.register(event.getDispatcher());
     }
 }

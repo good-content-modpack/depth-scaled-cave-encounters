@@ -45,6 +45,7 @@ final class DirectorRuntime {
     private final RandomSource random = RandomSource.create();
     private final Map<UUID, Encounter> encounters = new LinkedHashMap<>();
     private final Map<UUID, UUID> participantEncounter = new HashMap<>();
+    private final Map<UUID, DirectorDebugRun> debugRuns = new HashMap<>();
     private final Set<UUID> directorMobs = new HashSet<>();
     private final Map<UUID, UUID> mobEncounter = new HashMap<>();
     private final FixedBreachAuthorizations fixedBreachAuthorized = new FixedBreachAuthorizations();
@@ -60,6 +61,7 @@ final class DirectorRuntime {
     void reset() {
         encounters.clear();
         participantEncounter.clear();
+        debugRuns.clear();
         directorMobs.clear();
         mobEncounter.clear();
         fixedBreachAuthorized.clear();
@@ -106,6 +108,7 @@ final class DirectorRuntime {
         CompoundTag root = new CompoundTag();
         ListTag list = new ListTag();
         encounters.values().forEach(e -> {
+            if (e.debug != null) return;
             CompoundTag tag = new CompoundTag(); tag.putUUID("Id", e.id); tag.putUUID("Family", e.family);
             ListTag people = new ListTag(); e.participants.forEach(id -> { CompoundTag p = new CompoundTag(); p.putUUID("Id", id); people.add(p); }); tag.put("Participants", people);
             if (e.pursuitTarget != null) tag.putUUID("Target", e.pursuitTarget);
@@ -135,7 +138,11 @@ final class DirectorRuntime {
             CompoundTag counts = new CompoundTag(); e.encounterCounts.forEach((id, count) -> counts.putInt(id.toString(), count)); tag.put("Counts", counts);
             list.add(tag);
         }); root.put("List", list); DirectorSavedData.get(server).encounters(root);
-        CompoundTag mobs = new CompoundTag(); mobEncounter.forEach((mob, encounter) -> mobs.putUUID(mob.toString(), encounter)); root.put("Mobs", mobs);
+        CompoundTag mobs = new CompoundTag();
+        mobEncounter.forEach((mob, encounter) -> {
+            if (!debugEncounter(encounter)) mobs.putUUID(mob.toString(), encounter);
+        });
+        root.put("Mobs", mobs);
         DirectorSavedData.get(server).encounters(root);
     }
 
@@ -319,6 +326,7 @@ final class DirectorRuntime {
     }
 
     void playerDied(MinecraftServer server, UUID player) {
+        if (stopDebug(server, player)) return;
         DirectorSavedData.get(server).reset(player);
         UUID encounterId = participantEncounter.remove(player);
         Encounter encounter = encounterId == null ? null : encounters.get(encounterId);
@@ -328,9 +336,118 @@ final class DirectorRuntime {
         }
     }
 
-    String inspect(ServerPlayer player) {
+    boolean debugEncounter(UUID id) {
+        Encounter encounter = encounters.get(id);
+        return encounter != null && encounter.debug != null;
+    }
+
+    void stopDebugRuns(MinecraftServer server) {
+        for (UUID player : List.copyOf(debugRuns.keySet())) stopDebug(server, player);
+    }
+
+    boolean stopDebug(MinecraftServer server, UUID player) {
+        if (debugRuns.remove(player) == null) return false;
+        UUID encounterId = participantEncounter.get(player);
+        if (debugEncounter(encounterId)) {
+            participantEncounter.remove(player);
+            encounters.remove(encounterId);
+            DirectorLineages.discardDebug(server, encounterId);
+        }
+        return true;
+    }
+
+    String control(ServerPlayer player, String action) {
+        UUID id = player.getUUID();
+        DirectorDebugRun run = debugRuns.get(id);
+        Encounter encounter = encounters.get(participantEncounter.get(id));
+        long now = player.server.overworld().getGameTime();
+        if (action.equals("start") || action.equals("gauntlet")) {
+            if (!DirectorConfig.ENABLED.get() || !restored) return "Director disabled or not yet restored";
+            if (run != null || encounter != null) return "Player already has an encounter or debug run";
+            if (!eligible(player)) return "Requires a living Survival/Adventure player in a controlled cave";
+            debugRuns.put(id, new DirectorDebugRun(peekTrack(player), action.equals("gauntlet")));
+            return null;
+        }
+        if (run == null) return "No debug run for this player; natural encounters cannot be controlled";
+        switch (action) {
+            case "stop" -> stopDebug(player.server, id);
+            case "pause" -> {
+                if (run.paused()) return "Debug run already paused";
+                run.pause(now);
+            }
+            case "resume" -> {
+                if (!run.paused()) return "Debug run is not paused";
+                long delay = run.resume(now);
+                if (run.track.recoveryUntil() > now - delay) run.track.recoveryUntil(run.track.recoveryUntil() + delay);
+                if (encounter != null) {
+                    encounter.phaseUntil += delay;
+                    if (encounter.packetTelegraphUntil >= 0) encounter.packetTelegraphUntil += delay;
+                    if (encounter.lastPacketAt >= 0) encounter.lastPacketAt += delay;
+                }
+            }
+            case "advance" -> {
+                if (run.paused()) return "Resume the debug run first";
+                if (encounter == null) run.advancePressure();
+                else if (encounter.phase == DirectorPolicy.Phase.SUSPENDED) return "Suspended: " + encounter.suspensionReason;
+                else if (encounter.phase == DirectorPolicy.Phase.RECOVERY && encounter.boss != null
+                        && bossNear(player.server, List.of(player))) return "Boss still nearby";
+                else encounter.phaseUntil = now; // The ordinary tick still validates the transition.
+            }
+            default -> { return "Unknown debug action"; }
+        }
+        return null;
+    }
+
+    List<String> list(MinecraftServer server) {
+        List<String> lines = new ArrayList<>();
+        for (Encounter e : encounters.values()) {
+            var players = e.participants.stream().map(id -> {
+                ServerPlayer player = server.getPlayerList().getPlayer(id);
+                return player == null ? id.toString() : player.getScoreboardName();
+            }).toList();
+            lines.add("encounter=" + e.id + " phase=" + e.phase + " participants=" + players
+                    + " debug=" + (e.debug == null ? "none" : e.debug.mode()));
+        }
+        debugRuns.forEach((id, run) -> {
+            ServerPlayer player = server.getPlayerList().getPlayer(id);
+            if (player != null && !participantEncounter.containsKey(id)) lines.add(status(player));
+        });
+        return lines;
+    }
+
+    private DirectorSavedData.Track track(DirectorSavedData data, UUID player) {
+        DirectorDebugRun run = debugRuns.get(player);
+        return run == null ? data.track(player) : run.track;
+    }
+
+    private DirectorSavedData.Track peekTrack(ServerPlayer player) {
+        DirectorDebugRun run = debugRuns.get(player.getUUID());
+        if (run != null) return run.track;
         DirectorSavedData saved = DirectorSavedData.peek(player.server);
-        DirectorSavedData.Track track = saved == null ? null : saved.peekTrack(player.getUUID());
+        return saved == null ? null : saved.peekTrack(player.getUUID());
+    }
+
+    String status(ServerPlayer player) {
+        var track = peekTrack(player);
+        var run = debugRuns.get(player.getUUID());
+        var encounter = encounters.get(participantEncounter.get(player.getUUID()));
+        long tick = player.server.overworld().getGameTime();
+        long now = run == null ? tick : run.now(tick);
+        long recovery = track == null ? 0 : Math.max(0, track.recoveryUntil() - now);
+        String blocker = !DirectorConfig.ENABLED.get() ? "disabled" : run != null && run.paused() ? "paused"
+                : encounter != null ? encounter.suspensionReason : !eligible(player) ? "ineligible"
+                : recovery > 0 ? "recovery" : healthRatio(List.of(player)) < DISTRESS_HEALTH ? "distress"
+                : track != null && track.probeFailures() >= 3 ? "secured" : bossNear(player.server, List.of(player)) ? "boss_near" : "none";
+        long remaining = encounter == null ? 0 : encounter.phase == DirectorPolicy.Phase.SUSPENDED
+                ? encounter.suspendedTicks : Math.max(0, encounter.phaseUntil - now);
+        return "player=" + player.getScoreboardName() + " pressure=" + format(track == null ? 0 : track.pressure())
+                + " eligible=" + eligible(player) + " blocker=" + blocker + " recovery_ticks=" + recovery
+                + " phase=" + (encounter == null ? "build_up" : encounter.phase.name().toLowerCase(java.util.Locale.ROOT))
+                + " phase_ticks_left=" + remaining + " debug=" + (run == null ? "none" : run.mode());
+    }
+
+    String inspect(ServerPlayer player) {
+        DirectorSavedData.Track track = peekTrack(player);
         UUID encounterId = participantEncounter.get(player.getUUID());
         Encounter encounter = encounterId == null ? null : encounters.get(encounterId);
         double depth = depth(player);
@@ -345,12 +462,12 @@ final class DirectorRuntime {
         }
         String approach = encounter == null || encounter.packetTelegraphPosition == null ? "none"
                 : encounter.packetTelegraphPosition.toShortString() + "/sector=" + encounter.packetTelegraphSector;
-        return "player=" + player.getGameProfile().getName() + " locality=" + locality
-                + " depth=" + format(depth) + " pressure=" + format(track == null ? 0.0 : track.pressure())
+        var geology = GeologicalRegistry.INSTANCE.sample(player.serverLevel(), player.blockPosition());
+        return status(player) + " locality=" + locality + " depth=" + format(depth)
                 + " ecology=" + (blend == null ? "native" : blend.label())
                 + " encounter=" + (encounter == null ? "none" : encounter.id)
                 + " family=" + (encounter == null ? "none" : encounter.family)
-                + " phase=" + (encounter == null ? "build_up" : encounter.phase.name().toLowerCase())
+                + " queued=" + (encounter == null ? 0 : encounter.queuedSpawns)
                 + " target=" + target + " participants=" + (encounter == null ? 0 : encounter.participants.size())
                 + " warned_approach=" + approach
                 + " spent=" + (encounter == null ? 0 : encounter.spentBudget)
@@ -360,9 +477,8 @@ final class DirectorRuntime {
                     ? "none" : encounter.suspensionReason)
                 + " last_failure=" + (encounter == null ? "none" : encounter.lastFailure)
                 + " route_failures=" + (track == null ? 0 : track.probeFailures())
-                + " geology=" + GeologicalRegistry.INSTANCE.sample(player.serverLevel(), player.blockPosition()).label()
-                + " geology_samples=" + GeologicalRegistry.INSTANCE.sample(player.serverLevel(), player.blockPosition()).mappedSamples()
-                + " geology_fallback=" + GeologicalRegistry.INSTANCE.sample(player.serverLevel(), player.blockPosition()).fallback()
+                + " geology=" + geology.label() + " geology_samples=" + geology.mappedSamples()
+                + " geology_fallback=" + geology.fallback()
                 + " last_spawn_habitat=" + (encounter == null ? "none" : encounter.lastSpawnHabitat)
                 + " ecology_source=" + (blend == null ? "native" : blend.source())
                 + " boss_encounter=" + (encounter != null && encounter.boss != null)
@@ -373,7 +489,7 @@ final class DirectorRuntime {
     private void updatePressure(MinecraftServer server, long now) {
         DirectorSavedData data = DirectorSavedData.get(server);
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-            if (participantEncounter.containsKey(player.getUUID())) continue;
+            if (participantEncounter.containsKey(player.getUUID()) || debugRuns.containsKey(player.getUUID())) continue;
             DirectorSavedData.Track track = data.track(player.getUUID());
             ServerLevel level = player.serverLevel();
             if (!DepthMath.isControlled(player.blockPosition().getY(), controlCeiling(level, player.blockPosition()))) {
@@ -383,18 +499,26 @@ final class DirectorRuntime {
             }
         }
 
-        for (List<ServerPlayer> group : groups(server.getPlayerList().getPlayers().stream()
-                .filter(this::eligible).filter(player -> !participantEncounter.containsKey(player.getUUID())).toList())) {
+        List<List<ServerPlayer>> groups = groups(server.getPlayerList().getPlayers().stream()
+                .filter(this::eligible).filter(player -> !participantEncounter.containsKey(player.getUUID())
+                        && !debugRuns.containsKey(player.getUUID())).toList());
+        debugRuns.forEach((id, run) -> {
+            ServerPlayer player = server.getPlayerList().getPlayer(id);
+            if (player != null && !run.paused() && !participantEncounter.containsKey(id) && eligible(player))
+                groups.add(List.of(player));
+        });
+        for (List<ServerPlayer> group : groups) {
+            DirectorDebugRun debug = debugRuns.get(group.get(0).getUUID());
             ServerLevel level = group.get(0).serverLevel();
             boolean route = true;
             if (now % SECURE_PROBE_INTERVAL == 0L) {
                 route = SpawnLocator.hasApproach(level, group, random);
                 for (ServerPlayer player : group) {
-                    DirectorSavedData.Track track = data.track(player.getUUID());
+                    DirectorSavedData.Track track = track(data, player.getUUID());
                     track.probeFailures(DirectorPolicy.routeFailures(track.probeFailures(), true, route));
                 }
             }
-            boolean secured = group.stream().allMatch(player -> data.track(player.getUUID()).probeFailures() >= 3);
+            boolean secured = group.stream().allMatch(player -> track(data, player.getUUID()).probeFailures() >= 3);
             boolean distressed = healthRatio(group) < DISTRESS_HEALTH;
             double averageMaims = averageInjuryRelief(group, data);
 
@@ -410,18 +534,19 @@ final class DirectorRuntime {
             int minimum = blend == null ? DirectorPolicy.NATIVE_CADENCE_MIN : blend.average(EcologyDefinition::cadenceMinimumSeconds);
             int maximum = blend == null ? DirectorPolicy.NATIVE_CADENCE_MAX : blend.average(EcologyDefinition::cadenceMaximumSeconds);
             for (ServerPlayer player : group) {
-                DirectorSavedData.Track track = data.track(player.getUUID());
+                DirectorSavedData.Track track = track(data, player.getUUID());
                 double depth = depth(player);
                 double cadence = DirectorPolicy.cadenceSeconds(minimum, maximum, track.jitter());
                 double previousPressure = track.pressure();
-                track.pressure(DirectorPolicy.advancePressure(previousPressure, depth, cadence,
+                double next = DirectorPolicy.advancePressure(previousPressure, depth, cadence,
                         true, secured, distressed, averageMaims, now < track.recoveryUntil(),
-                        false, DirectorConfig.SURFACE_DECAY_SECONDS.get()));
+                        false, DirectorConfig.SURFACE_DECAY_SECONDS.get());
+                track.pressure(debug == null ? next : debug.pressure(previousPressure, next, cadence, depth));
                 if (previousPressure <= 0.0 && track.pressure() > 0.0)
                     MinecraftForge.EVENT_BUS.post(new CavePressureStartedEvent(player, now));
             }
             if (!secured && !distressed
-                    && group.stream().anyMatch(player -> data.track(player.getUUID()).pressure() >= 1.0)
+                    && group.stream().anyMatch(player -> track(data, player.getUUID()).pressure() >= 1.0)
                     && !bossNear(server, group)) {
                 createEncounter(server, group, blend, group.stream().mapToDouble(this::depth).average().orElse(0.0), now);
             }
@@ -434,7 +559,7 @@ final class DirectorRuntime {
         ResourceLocation boss = null;
         DirectorSavedData tracks = DirectorSavedData.get(server);
         if (blend != null && !blend.votes().isEmpty() && depth >= BossPolicy.MIN_DEPTH
-                && group.stream().allMatch(p -> tracks.track(p.getUUID()).bossReady(now) && depth(p) >= BossPolicy.MIN_DEPTH)
+                && group.stream().allMatch(p -> track(tracks, p.getUUID()).bossReady(now) && depth(p) >= BossPolicy.MIN_DEPTH)
                 && activeNear(server, group) == 0 && random.nextDouble() < BossPolicy.chance(depth)) {
             var choice = GeologicalRegistry.INSTANCE.chooseDirector(group.get(0).serverLevel(), BlockPos.containing(center(group)),
                     random, true, profile.budgetPerPlayer(), e -> e.role() == EcologyDefinition.Role.BOSS);
@@ -446,6 +571,7 @@ final class DirectorRuntime {
         Encounter encounter = new Encounter(UUID.randomUUID(), group.stream().map(ServerPlayer::getUUID).toList(), blend,
                 depth, profile, now + profile.warningTicks());
         encounter.boss = boss;
+        encounter.debug = debugRuns.get(group.get(0).getUUID());
         encounters.put(encounter.id, encounter);
         if (PlaytestDiagnostics.LOG.enabled("director")) PlaytestDiagnostics.LOG.debug("director", "director.encounter", com.bettercontent.bettercaveencounters.diagnostics.PlaytestLog.Context.server("", now),
                 "created", "pressure_admitted", () -> com.bettercontent.bettercaveencounters.diagnostics.PlaytestLog.fields(
@@ -453,7 +579,7 @@ final class DirectorRuntime {
         DirectorSavedData data = DirectorSavedData.get(server);
         for (ServerPlayer player : group) {
             participantEncounter.put(player.getUUID(), encounter.id);
-            DirectorSavedData.Track track = data.track(player.getUUID());
+            DirectorSavedData.Track track = track(data, player.getUUID());
             track.pressure(0.0);
             track.probeFailures(0);
             track.rerollJitter(random);
@@ -484,6 +610,7 @@ final class DirectorRuntime {
         Iterator<Encounter> iterator = encounters.values().iterator();
         while (iterator.hasNext()) {
             Encounter encounter = iterator.next();
+            if (encounter.debug != null && encounter.debug.paused()) continue;
             List<ServerPlayer> players = encounter.players(server);
             if (players.isEmpty()) {
                 suspend(encounter, now, "participants_offline");
@@ -521,11 +648,12 @@ final class DirectorRuntime {
                     } else if (next == DirectorPolicy.Phase.RETIRED) {
                         encounter.phase = next;
                         restoreFrozenPressure(server, encounter);
-                        retire(encounter, iterator, now);
+                        retire(server, encounter, iterator, now);
                     } else {
                         encounter.phase = next;
                         outcome(encounter, now, "director.phase", "surge", "warning_complete");
-                        encounter.phaseUntil = now + encounter.profile.surgeTicks();
+                        encounter.phaseUntil = now + (encounter.debug == null ? encounter.profile.surgeTicks()
+                                : encounter.debug.surgeTicks(encounter.profile));
                         encounter.lastPacketAt = -1L;
                     }
                 }
@@ -575,7 +703,7 @@ final class DirectorRuntime {
             if (encounter.phase == DirectorPolicy.Phase.RECOVERY
                     && DirectorPolicy.transition(encounter.phase, now, encounter.phaseUntil,
                     !underground.isEmpty(), true, 0) == DirectorPolicy.Phase.RETIRED) {
-                retire(encounter, iterator, now);
+                retire(server, encounter, iterator, now);
             }
         }
         localityChildren.forEach(child -> encounters.put(child.id, child));
@@ -641,6 +769,7 @@ final class DirectorRuntime {
         if (allowance <= 0 || encounters.isEmpty()) return;
         List<Encounter> active = encounters.values().stream()
                 .filter(encounter -> encounter.phase == DirectorPolicy.Phase.SURGE
+                        && (encounter.debug == null || !encounter.debug.paused())
                         && encounter.packetTelegraphUntil < 0L
                         && encounter.queuedSpawns > 0 && encounter.remainingBudget > 0)
                 .toList();
@@ -699,7 +828,7 @@ final class DirectorRuntime {
             encounter.lastSpawnHabitat = result.mob().getPersistentData().getString("DepthDirectorSpawnHabitat");
             if (encounter.boss != null) {
                 DirectorSavedData data = DirectorSavedData.get(server);
-                encounter.participants.forEach(id -> data.track(id).bossSpawned(now));
+                encounter.participants.forEach(id -> track(data, id).bossSpawned(now));
                 beginRecovery(server, encounter, now);
             } else if (encounter.queuedSpawns > 0) {
                 if (!beginPacketTelegraph(players.get(0).serverLevel(), players, encounter, now, true)) {
@@ -842,7 +971,7 @@ final class DirectorRuntime {
         encounter.phaseUntil = now + encounter.profile.recoveryTicks();
         DirectorSavedData data = DirectorSavedData.get(server);
         encounter.participants.forEach(player -> {
-            DirectorSavedData.Track track = data.track(player);
+            DirectorSavedData.Track track = track(data, player);
             track.recoveryUntil(encounter.phaseUntil);
             if (encounter.boss == null && encounter.spentBudget > 0) track.completedSurge();
         });
@@ -851,7 +980,7 @@ final class DirectorRuntime {
     private void restoreFrozenPressure(MinecraftServer server, Encounter encounter) {
         DirectorSavedData data = DirectorSavedData.get(server);
         encounter.participants.forEach(player -> {
-            DirectorSavedData.Track track = data.track(player);
+            DirectorSavedData.Track track = track(data, player);
             track.pressure(0.90);
             track.probeFailures(3);
         });
@@ -864,7 +993,11 @@ final class DirectorRuntime {
                 () -> com.bettercontent.bettercaveencounters.diagnostics.PlaytestLog.fields("encounter", encounter.id, "family", encounter.family, "phase", encounter.phase));
     }
 
-    private void retire(Encounter encounter, Iterator<Encounter> iterator, long now) {
+    private void retire(MinecraftServer server, Encounter encounter, Iterator<Encounter> iterator, long now) {
+        if (encounter.debug != null) {
+            encounter.participants.forEach(debugRuns::remove);
+            DirectorLineages.discardDebug(server, encounter.id);
+        }
         encounter.participants.forEach(player -> participantEncounter.remove(player, encounter.id));
         // The mobs remain ordinary hostile entities after the encounter ends; stop
         // attributing newly loaded or missing entities to the retired encounter.
@@ -941,16 +1074,16 @@ final class DirectorRuntime {
         return DepthMath.controlCeiling(surfaceY, reserveDepth);
     }
 
-    private static void updateInjuryRelief(MinecraftServer server) {
+    private void updateInjuryRelief(MinecraftServer server) {
         DirectorSavedData data = DirectorSavedData.get(server);
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-            data.track(player.getUUID()).observeInjuries(InjuryCompat.activeMaimCount(player),
+            track(data, player.getUUID()).observeInjuries(InjuryCompat.activeMaimCount(player),
                     DirectorConfig.INJURY_RELIEF_DECAY_SECONDS.get());
         }
     }
 
-    private static double averageInjuryRelief(Collection<ServerPlayer> players, DirectorSavedData data) {
-        return players.stream().mapToDouble(player -> data.track(player.getUUID()).injuryRelief()).average().orElse(0.0);
+    private double averageInjuryRelief(Collection<ServerPlayer> players, DirectorSavedData data) {
+        return players.stream().mapToDouble(player -> track(data, player.getUUID()).injuryRelief()).average().orElse(0.0);
     }
 
     private static double healthRatio(Collection<ServerPlayer> players) {
@@ -1007,6 +1140,7 @@ final class DirectorRuntime {
         private UUID pursuitTarget;
         private final EncounterEcology blend;
         private ResourceLocation boss;
+        private DirectorDebugRun debug;
         private final double depth;
         private final DirectorPolicy.Profile profile;
         private String lastSpawnHabitat = "none";

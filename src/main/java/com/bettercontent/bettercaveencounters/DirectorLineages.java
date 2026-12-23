@@ -90,7 +90,8 @@ public final class DirectorLineages extends SavedData {
         if (charge == null) return null;
         Family lineage = data.beginFamily(root.getUUID(), owner == null ? NONE : owner.encounter(),
                 owner == null ? root.getUUID() : owner.family(), policy, role.exclusive());
-        mark(root, lineage.id);
+        lineage.debug = DirectorRuntime.INSTANCE.debugEncounter(lineage.encounter);
+        mark(root, lineage);
         data.setDirty();
         return new RootAdmission(data, lineage, root, charge, authority, role.exclusive());
     }
@@ -212,7 +213,7 @@ public final class DirectorLineages extends SavedData {
         Set<String> previousTags = Set.copyOf(child.getTags());
         data.pendingChildren++;
         family.credits.reserve(childType);
-        mark(child, family.id);
+        mark(child, family);
         child.getPersistentData().putUUID(PARENT, parent.getUUID());
         if (parent.getPersistentData().hasUUID(SpawnLocator.TARGET_NBT))
             child.getPersistentData().putUUID(SpawnLocator.TARGET_NBT, parent.getPersistentData().getUUID(SpawnLocator.TARGET_NBT));
@@ -252,7 +253,7 @@ public final class DirectorLineages extends SavedData {
         if (owner.heavy()) family.heavies.add(mob.getUUID());
         if (mob.getHealth() <= 0) family.dead.add(mob.getUUID());
         lineages.put(family.id, family);
-        mark(mob, family.id);
+        mark(mob, family);
         if (owner.credits() < policy.credits()) {
             lastFailure = "capacity_limited_legacy:" + type;
             DepthDirectorMod.LOGGER.warn("Legacy Director lineage {} funded {}/{} credits", mob.getUUID(), owner.credits(), policy.credits());
@@ -265,10 +266,26 @@ public final class DirectorLineages extends SavedData {
         return member.getPersistentData().hasUUID(LINEAGE) ? lineages.get(member.getPersistentData().getUUID(LINEAGE)) : null;
     }
 
-    private static void mark(Mob mob, UUID family) {
+    static void discardDebug(MinecraftServer server, UUID encounter) {
+        DirectorLineages data = get(server);
+        var families = data.lineages.values().stream().filter(f -> f.debug && f.encounter.equals(encounter)).toList();
+        for (Family family : families) {
+            family.rollingBack = true;
+            for (UUID member : List.copyOf(family.members)) {
+                for (ServerLevel level : server.getAllLevels()) {
+                    if (level.getEntity(member) instanceof Mob mob && data.find(mob) == family) mob.discard();
+                }
+                DirectorRuntime.INSTANCE.removeMob(member);
+            }
+            data.lineages.remove(family.id, family);
+        }
+    }
+
+    private static void mark(Mob mob, Family family) {
         mob.addTag(SpawnLocator.PROVENANCE_TAG);
         mob.getPersistentData().putBoolean(SpawnLocator.PROVENANCE_NBT, true);
-        mob.getPersistentData().putUUID(LINEAGE, family);
+        mob.getPersistentData().putUUID(LINEAGE, family.id);
+        if (family.debug) mob.getPersistentData().putUUID(DirectorDebugRun.MOB_TAG, family.encounter);
     }
 
     public static DirectorLineages load(CompoundTag root) {
@@ -308,7 +325,7 @@ public final class DirectorLineages extends SavedData {
         root.putInt("Version", 1);
         ListTag list = new ListTag();
         lineages.values().forEach(f -> {
-            if (f.pending) return; // In-flight admissions cannot survive outside their server-thread call.
+            if (f.pending || f.debug) return; // Neither in-flight admissions nor debug runs survive restart.
             CompoundTag t = new CompoundTag();
             t.putUUID("Id", f.id); t.putUUID("Encounter", f.encounter); t.putUUID("EncounterFamily", f.encounterFamily);
             t.putInt("Envelope", f.policy.credits()); t.putInt("MaximumSlimeSize", f.policy.maximumSlimeSize());
@@ -333,7 +350,7 @@ public final class DirectorLineages extends SavedData {
         final UUID id, encounter, encounterFamily;
         final GeologicalDefinition.Offspring policy;
         final LineageCredits<ResourceLocation> credits;
-        boolean pending = true, rollingBack;
+        boolean pending = true, rollingBack, debug;
         final Set<UUID> members = new HashSet<>(), heavies = new HashSet<>(), dead = new HashSet<>();
         void replaceInitialRoot(UUID actual, boolean heavy) {
             if (!pending || actual.equals(id)) throw new IllegalStateException("Not a pending distinct root replacement");
@@ -404,7 +421,7 @@ public final class DirectorLineages extends SavedData {
                 event.setCanceled(true); return true;
             }
             snapshot = new RootReplacementBody.MemberSnapshot(child);
-            mark(child, family.id);
+            mark(child, family);
             initialize.accept(child);
             if (!beforeInsert.test(child)) event.setCanceled(true);
             return true;
@@ -464,7 +481,7 @@ public final class DirectorLineages extends SavedData {
                         family.dead.remove(root.getUUID());
                     }
                     for (Entity entity : rollback) if (entity instanceof Mob survivor && !survivor.isRemoved()) {
-                        mark(survivor, family.id);
+                        mark(survivor, family);
                         family.members.add(survivor.getUUID());
                         if (heavy) family.heavies.add(survivor.getUUID());
                         DirectorRuntime.INSTANCE.registerMob(survivor);
@@ -474,6 +491,7 @@ public final class DirectorLineages extends SavedData {
             for (Entity entity : rollback) DirectorRuntime.INSTANCE.removeMob(entity.getUUID());
             data.lineages.remove(family.id);
             root.getPersistentData().remove(LINEAGE);
+            if (family.debug) root.getPersistentData().remove(DirectorDebugRun.MOB_TAG);
             root.getPersistentData().remove(SpawnLocator.PROVENANCE_NBT);
             root.removeTag(SpawnLocator.PROVENANCE_TAG);
             data.setDirty();
