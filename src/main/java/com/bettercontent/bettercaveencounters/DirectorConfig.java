@@ -30,7 +30,7 @@ public final class DirectorConfig {
         MAX_SPAWNS_PER_SECOND = builder.defineInRange("maximumSpawnsPerSecond", 24, 1, 128);
         SURFACE_RESERVE_DEPTH = builder.comment(
                         "Number of blocks below the local leaf-ignoring terrain surface reserved before Director control begins.",
-                        "Keep this aligned with better_compat_fixes mobs.naturalSurfaceDepth; the Better Content pack uses 6.")
+                        "Keep this aligned with better_compat_fixes mobs.naturalSurfaceDepth; the Good Content pack uses 6.")
                 .defineInRange("surfaceReserveDepth", 6, 0, 64);
         SURFACE_DECAY_SECONDS = builder.comment(
                         "Seconds outside the Director-controlled depth range required to drain full pressure.")

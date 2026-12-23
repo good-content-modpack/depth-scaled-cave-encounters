@@ -1,13 +1,13 @@
 modLoader="javafml"
 loaderVersion="[47,)"
 license="AGPL-3.0-or-later"
-issueTrackerURL="https://github.com/better-content/depth-scaled-cave-encounters/issues"
+issueTrackerURL="https://github.com/good-content-modpack/depth-scaled-cave-encounters/issues"
 
 [[mods]]
 modId="${mod_id}"
 version="${mod_version}"
 displayName="${mod_name}"
-displayURL="https://github.com/better-content/depth-scaled-cave-encounters"
+displayURL="https://github.com/good-content-modpack/depth-scaled-cave-encounters"
 authors="Gerald"
 description='''Player-centric, depth-scaled underground encounter direction.'''
 
