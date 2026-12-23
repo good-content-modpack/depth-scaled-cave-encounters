@@ -1,4 +1,4 @@
-# Better Cave Encounters: friends-world qualification inventory (authoring only)
+# Depth-Scaled Cave Encounters — friends-world qualification inventory (authoring only)
 
 This describes the **current source checkout**, not a verified build-69 binary or a completed playtest. No test, build, GameTest, native run, or full-pack run was executed for this document. Freeze scope: qualify the existing behavior, not add a new encounter feature. The friends' shared Lineage world has not started.
 
