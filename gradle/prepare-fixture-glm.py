@@ -167,8 +167,8 @@ def prepare(bindings_path, pack_root, profile, output):
                      'src/worldGameTest/resources/geological-qualification.json',
                      'gradle/test-fixture-glm.py', 'gradle/verify-world-fixture.py',
                      'src/worldGameTest/resources/bc_cave_fixture_glm.mixins.json',
-                     'src/worldGameTest/java/com/bettercontent/bettercaveencounters/worldtest/CaveFixtureGlm.java',
-                     'src/worldGameTest/java/com/bettercontent/bettercaveencounters/worldtest/mixin/FixtureGlmLoadMixin.java'):
+                     'src/worldGameTest/java/com/goodcontent/depthscaledcaveencounters/worldtest/CaveFixtureGlm.java',
+                     'src/worldGameTest/java/com/goodcontent/depthscaledcaveencounters/worldtest/mixin/FixtureGlmLoadMixin.java'):
         read(ROOT / relative, inputs)
     scope_bytes = read(SCOPE, inputs)
     scope = json.loads(scope_bytes)

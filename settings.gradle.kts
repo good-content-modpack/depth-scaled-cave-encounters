@@ -15,4 +15,4 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "better-cave-encounters"
+rootProject.name = "depth-scaled-cave-encounters"

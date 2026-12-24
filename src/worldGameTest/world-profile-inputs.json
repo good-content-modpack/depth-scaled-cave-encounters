@@ -1,12 +1,12 @@
 {
   "schema": "bc.cave.world-profile-inputs.v1",
   "catalogue_ids": [
-    "better_cave_encounters:carrion",
-    "better_cave_encounters:deep_void",
-    "better_cave_encounters:end",
-    "better_cave_encounters:sculk",
-    "better_cave_encounters:spirits",
-    "better_cave_encounters:undead"
+    "depth_scaled_cave_encounters:carrion",
+    "depth_scaled_cave_encounters:deep_void",
+    "depth_scaled_cave_encounters:end",
+    "depth_scaled_cave_encounters:sculk",
+    "depth_scaled_cave_encounters:spirits",
+    "depth_scaled_cave_encounters:undead"
   ],
   "depths": [-56, 0, 32],
   "required_cohorts": 18,

@@ -34,7 +34,7 @@ val nativeGameTest = sourceSets.create("nativeGameTest") {
 
 val worldGameTest = sourceSets.create("worldGameTest") {
     // Keep the authored historical descriptor, but never expose a second JPMS mod.
-    resources.exclude("META-INF/mods.toml", "data/better_cave_encounters_world_tests/loot_tables/policy_sentinel.json")
+    resources.exclude("META-INF/mods.toml", "data/depth_scaled_cave_encounters_world_tests/loot_tables/policy_sentinel.json")
     compileClasspath += sourceSets.main.get().output + configurations.compileClasspath.get()
     runtimeClasspath += output + compileClasspath
 }
@@ -61,7 +61,7 @@ val qualification = JsonSlurper().parse(file("src/worldGameTest/resources/geolog
 val geologicalArchives = (qualification["archives"] as List<*>).map { it as Map<*, *> }
 val geologicalPackInputs = (qualification["pack_inputs"] as List<*>).map { it.toString() }
 val geologicalPackRoot = providers.environmentVariable("BC_PACK_ROOT").orNull?.let(::file)
-    ?: file("../../better-content-modpack")
+    ?: file("../../good-content-modpack")
 val pinnedGeologicalArchives = configurations.create("pinnedGeologicalArchives") { isTransitive = false }
 val worldProfileInputFile = file("src/worldGameTest/world-profile-inputs.json")
 val worldProfileInputs = JsonSlurper().parse(worldProfileInputFile) as Map<*, *>
@@ -72,7 +72,7 @@ rootContractTest.configure {
     doFirst {
         systemProperty("bc.deepVoidOriginalArchive", pinnedWorldDeepVoid.singleFile.absolutePath)
         systemProperty("bc.deepVoidPackPin", geologicalPackRoot.resolve(worldDeepVoid["pin"].toString()).absolutePath)
-        systemProperty("bc.initialRootRefmap", layout.buildDirectory.file("resources/main/better_cave_encounters.refmap.json").get().asFile.absolutePath)
+        systemProperty("bc.initialRootRefmap", layout.buildDirectory.file("resources/main/depth_scaled_cave_encounters.refmap.json").get().asFile.absolutePath)
     }
 }
 val nativeFixtureId = providers.gradleProperty("bc.nativeFixtureId")
@@ -110,7 +110,7 @@ minecraft {
             workingDirectory(worldTestRun)
             property("forge.enableGameTest", "true")
             property("forge.gameTestServer", "true")
-            property("forge.enabledGameTestNamespaces", "better_cave_encounters_world_tests")
+            property("forge.enabledGameTestNamespaces", "depth_scaled_cave_encounters_world_tests")
             property("mixin.env.remapRefMap", "true")
             property("mixin.env.refMapRemappingFile", file("build/createSrgToMcp/output.srg").absolutePath)
             arg("--nogui")
@@ -122,7 +122,7 @@ minecraft {
             parent(gameTestServer)
             workingDirectory(geologyTestRun)
             // Forge filters the explicit template namespace, not the logical profile label.
-            property("forge.enabledGameTestNamespaces", "better_cave_encounters_world_tests")
+            property("forge.enabledGameTestNamespaces", "depth_scaled_cave_encounters_world_tests")
             property("bc.geologyQualification", "true")
             property("mixin.env.remapRefMap", "true")
             property("mixin.env.refMapRemappingFile", file("build/createSrgToMcp/output.srg").absolutePath)
@@ -162,24 +162,24 @@ repositories {
     }
     ivy {
         name = "downedPlayerRevivalLocal"
-        url = uri(betterContentJar("better-deaths-door", "better-deaths-door-1.0.0.jar").parentFile)
+        url = uri(betterContentJar("deaths-door-injuries-and-treatment", "deaths-door-injuries-and-treatment-1.0.0.jar").parentFile)
         patternLayout { artifact("[artifact]-[revision].[ext]") }
         metadataSources { artifact() }
-        content { includeGroup("bettercontent.local") }
+        content { includeGroup("goodcontent.local") }
     }
     ivy {
         name = "betterContentFixesLocal"
-        url = uri(betterContentJar("better-compat-fixes", "better-compat-fixes-0.1.9.jar").parentFile)
+        url = uri(betterContentJar("cross-mod-fixes-and-tweaks", "cross-mod-fixes-and-tweaks-0.1.9.jar").parentFile)
         patternLayout { artifact("[artifact]-[revision].[ext]") }
         metadataSources { artifact() }
-        content { includeGroup("bettercontent.local") }
+        content { includeGroup("goodcontent.local") }
     }
     ivy {
         name = "betterGameplayNoticesLocal"
-        url = uri(betterContentJar("better-gameplay-notices", "better-gameplay-notices-1.0.1.jar").parentFile)
+        url = uri(betterContentJar("hud-notification-library", "hud-notification-library-1.0.1.jar").parentFile)
         patternLayout { artifact("[artifact]-[revision].[ext]") }
         metadataSources { artifact() }
-        content { includeGroup("bettercontent.notices.local") }
+        content { includeGroup("goodcontent.notices.local") }
     }
     mavenCentral()
 }
@@ -187,12 +187,12 @@ repositories {
 dependencies {
     minecraft("net.minecraftforge:forge:${property("minecraft_version")}-${property("forge_version")}")
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")
-    compileOnly(fg.deobf("bettercontent.local:better-deaths-door:1.0.0"))
-    compileOnly(fg.deobf("bettercontent.local:better-compat-fixes:0.1.9"))
+    compileOnly(fg.deobf("goodcontent.local:deaths-door-injuries-and-treatment:1.0.0"))
+    compileOnly(fg.deobf("goodcontent.local:cross-mod-fixes-and-tweaks:0.1.9"))
     // GameTestServer and local dev runs need the declared hard dependencies at runtime.
-    runtimeOnly(fg.deobf("bettercontent.local:better-deaths-door:1.0.0"))
-    runtimeOnly(fg.deobf("bettercontent.local:better-compat-fixes:0.1.9"))
-    runtimeOnly(fg.deobf("bettercontent.notices.local:better-gameplay-notices:1.0.1"))
+    runtimeOnly(fg.deobf("goodcontent.local:deaths-door-injuries-and-treatment:1.0.0"))
+    runtimeOnly(fg.deobf("goodcontent.local:cross-mod-fixes-and-tweaks:0.1.9"))
+    runtimeOnly(fg.deobf("goodcontent.notices.local:hud-notification-library:1.0.1"))
     runtimeOnly("io.github.llamalad7:mixinextras-forge:0.5.4")
     compileOnly("io.github.llamalad7:mixinextras-common:0.5.4")
     annotationProcessor("org.spongepowered:mixin:0.8.5:processor")
@@ -200,8 +200,8 @@ dependencies {
     testCompileOnly("io.github.llamalad7:mixinextras-common:0.5.4")
     // Plain JDK tests do not unpack the Forge wrapper's nested common API JAR.
     testRuntimeOnly("io.github.llamalad7:mixinextras-common:0.5.4")
-    testCompileOnly(fg.deobf("bettercontent.local:better-compat-fixes:0.1.9"))
-    testRuntimeOnly(fg.deobf("bettercontent.local:better-compat-fixes:0.1.9"))
+    testCompileOnly(fg.deobf("goodcontent.local:cross-mod-fixes-and-tweaks:0.1.9"))
+    testRuntimeOnly(fg.deobf("goodcontent.local:cross-mod-fixes-and-tweaks:0.1.9"))
 
     add("worldGameTestRuntimeOnly", fg.deobf("curse.maven:born-in-chaos-686437:7917933"))
     add("worldGameTestRuntimeOnly", fg.deobf("curse.maven:goety-586095:9943040"))
@@ -220,7 +220,7 @@ dependencies {
             "com.teamresourceful.resourcefulconfig:resourcefulconfig-forge-1.20.1:2.1.3"))
     add("worldGameTestRuntimeOnly", fg.deobf(
             "worldtest.enderman:endermanoverhaul-forge-1.20.1-1.0.4:yjxych8u@jar"))
-    add("worldGameTestRuntimeOnly", fg.deobf("bettercontent.local:better-deaths-door:1.0.0"))
+    add("worldGameTestRuntimeOnly", fg.deobf("goodcontent.local:deaths-door-injuries-and-treatment:1.0.0"))
     // Only declared current-pack geological archives; unused legacy Deeper and Darker is absent.
     geologicalArchives.forEach { archive ->
         val coordinate = archive["coordinate"].toString()
@@ -230,12 +230,12 @@ dependencies {
 }
 
 mixin {
-    add(sourceSets.main.get(), "better_cave_encounters.refmap.json")
-    config("better_cave_encounters.mixins.json")
+    add(sourceSets.main.get(), "depth_scaled_cave_encounters.refmap.json")
+    config("depth_scaled_cave_encounters.mixins.json")
 }
 
 tasks.compileJava {
-    val actualRefmap = layout.buildDirectory.file("generated/authoritative/better_cave_encounters.refmap.json")
+    val actualRefmap = layout.buildDirectory.file("generated/authoritative/depth_scaled_cave_encounters.refmap.json")
     outputs.file(actualRefmap)
     // A missing authoritative refmap must recompile Java sources, not run the
     // post-compile check after an incremental no-source-change invocation.
@@ -243,7 +243,7 @@ tasks.compileJava {
     // MixinExtras registers WrapOperation before Mixin's injector processor scans it.
     options.compilerArgs.addAll(listOf("-processor", "com.llamalad7.mixinextras.ap.MixinExtrasAP,org.spongepowered.tools.obfuscation.MixinObfuscationProcessorInjection,org.spongepowered.tools.obfuscation.MixinObfuscationProcessorTargets"))
     doLast {
-        val emitted = listOf("compileJava-refmap.json", "better_cave_encounters.refmap.json")
+        val emitted = listOf("compileJava-refmap.json", "depth_scaled_cave_encounters.refmap.json")
             .map { layout.buildDirectory.file("tmp/compileJava/$it").get().asFile }
             .filter { it.isFile }
         check(emitted.isNotEmpty()) { "Initial-root Mixin processor did not produce its actual refmap" }
@@ -263,8 +263,8 @@ tasks.compileJava {
 
 tasks.processResources {
     dependsOn(tasks.compileJava)
-    from(layout.buildDirectory.file("generated/authoritative/better_cave_encounters.refmap.json")) {
-        rename { "better_cave_encounters.refmap.json" }
+    from(layout.buildDirectory.file("generated/authoritative/depth_scaled_cave_encounters.refmap.json")) {
+        rename { "depth_scaled_cave_encounters.refmap.json" }
     }
     val props = mapOf(
         "minecraft_version" to project.property("minecraft_version"),
@@ -278,8 +278,8 @@ tasks.processResources {
 }
 
 tasks.named<Jar>("jar") {
-    val refmapName = "better_cave_encounters.refmap.json"
-    val generatedRefmap = layout.buildDirectory.file("generated/authoritative/better_cave_encounters.refmap.json")
+    val refmapName = "depth_scaled_cave_encounters.refmap.json"
+    val generatedRefmap = layout.buildDirectory.file("generated/authoritative/depth_scaled_cave_encounters.refmap.json")
     val developmentRefmap = layout.buildDirectory.file("resources/main/$refmapName")
     val processorRefmap = layout.buildDirectory.file("tmp/compileJava/$refmapName")
     // MixinGradle contributes its processor output only when that transient file exists.
@@ -308,10 +308,10 @@ tasks.named<Jar>("jar") {
             check(entries.size == 1) { "Runtime archive requires exactly one generated refmap" }
             val actual = archive.getInputStream(entries.single()).use { JsonSlurper().parse(it) }
             check(actual == JsonSlurper().parse(generatedRefmap.get().asFile)) { "Archive refmap differs from authoritative generated mappings" }
-            check(archive.manifest?.mainAttributes?.getValue("MixinConfigs") == "better_cave_encounters.mixins.json") { "Runtime Mixin manifest drift" }
+            check(archive.manifest?.mainAttributes?.getValue("MixinConfigs") == "depth_scaled_cave_encounters.mixins.json") { "Runtime Mixin manifest drift" }
         }
     }
-    manifest.attributes("MixinConfigs" to "better_cave_encounters.mixins.json")
+    manifest.attributes("MixinConfigs" to "depth_scaled_cave_encounters.mixins.json")
     exclude("**/GeologicalDefinitionGameTests*", "native-case-inventory.json")
     finalizedBy("reobfJar")
 }
@@ -328,15 +328,15 @@ fun requireNativeParserInventory(names: List<String>, namespace: String) {
     require(names.size == 12 && names.toSet().size == 12 && names.toSet() == requiredParserCases.toSet()) { "Missing/extra/aliased native parser assertion case" }
 }
 fun requireParserArchiveEntries(entries: Set<String>) {
-    require("com/bettercontent/bettercaveencounters/GeologicalDefinition.class" in entries) { "Production parser missing from archive" }
+    require("com/goodcontent/depthscaledcaveencounters/GeologicalDefinition.class" in entries) { "Production parser missing from archive" }
     require(entries.none { it.contains("GeologicalDefinitionGameTests") || it == "native-case-inventory.json" }) { "Nonshipping parser fixture leaked into runtime archive" }
 }
 val verifyNativeParserProfile = tasks.register("verifyNativeParserProfile") {
     dependsOn(nativeGameTest.classesTaskName)
     inputs.file(parserInventoryFile)
     doLast {
-        val sources = listOf(file("src/main/java/com/bettercontent/bettercaveencounters/DepthDirectorGameTests.java"),
-            file("src/nativeGameTest/java/com/bettercontent/bettercaveencounters/GeologicalDefinitionGameTests.java"))
+        val sources = listOf(file("src/main/java/com/goodcontent/depthscaledcaveencounters/DepthDirectorGameTests.java"),
+            file("src/nativeGameTest/java/com/goodcontent/depthscaledcaveencounters/GeologicalDefinitionGameTests.java"))
         val names = sources.flatMap { source ->
             val text = source.readText()
             require(text.contains("@GameTestHolder(DepthDirectorMod.MOD_ID)")) { "Native fixture namespace changed" }
@@ -351,9 +351,9 @@ val verifyNativeParserProfile = tasks.register("verifyNativeParserProfile") {
         rejects { requireNativeParserInventory(names.dropLast(1), nativeParserNamespace) }
         rejects { requireNativeParserInventory(names + "unexpectedAlias", nativeParserNamespace) }
         rejects { requireNativeParserInventory(names, "wrong_namespace") }
-        val production = setOf("com/bettercontent/bettercaveencounters/GeologicalDefinition.class")
+        val production = setOf("com/goodcontent/depthscaledcaveencounters/GeologicalDefinition.class")
         requireParserArchiveEntries(production)
-        rejects { requireParserArchiveEntries(production + "com/bettercontent/bettercaveencounters/GeologicalDefinitionGameTests.class") }
+        rejects { requireParserArchiveEntries(production + "com/goodcontent/depthscaledcaveencounters/GeologicalDefinitionGameTests.class") }
         rejects { requireParserArchiveEntries(emptySet()) }
     }
 }
@@ -370,7 +370,7 @@ val verifyNativeParserArchive = tasks.register("verifyNativeParserArchive") {
 val nonshippingWorldEntries = listOf("**/DepthDirectorWorldGameTests*", "**/GeologicalWorldGameTests*",
     "**/DepthDirectorWorldTestMod*", "**/CatalogueRoot*", "**/CaveFixtureGlm*", "**/FixtureGlmLoadMixin*",
     "bc_cave_fixture_glm*", "glm-profiles.json", "world-case-inventory.json", "world-initial-root-adaptations.json", "geological-qualification.json",
-    "data/better_cave_encounters_world_tests/**")
+    "data/depth_scaled_cave_encounters_world_tests/**")
 tasks.named<Jar>("jar") { exclude(nonshippingWorldEntries) }
 tasks.named<Jar>("sourcesJar") {
     exclude(nonshippingWorldEntries)
@@ -478,9 +478,9 @@ val verifyGeologicalPins = tasks.register("verifyGeologicalPins") {
             }
             hashes[coordinate] = digest(original, "SHA-256")
         }
-        listOf("better-compat-fixes" to "better-compat-fixes-0.1.9.jar",
-            "better-deaths-door" to "better-deaths-door-1.0.0.jar",
-            "better-gameplay-notices" to "better-gameplay-notices-1.0.1.jar").forEach { (repo, artifact) ->
+        listOf("cross-mod-fixes-and-tweaks" to "cross-mod-fixes-and-tweaks-0.1.9.jar",
+            "deaths-door-injuries-and-treatment" to "deaths-door-injuries-and-treatment-1.0.0.jar",
+            "hud-notification-library" to "hud-notification-library-1.0.1.jar").forEach { (repo, artifact) ->
             hashes[artifact] = digest(betterContentJar(repo, artifact), "SHA-256")
         }
         hashes["director_reobf_artifact"] = digest(layout.buildDirectory.file("reobfJar/output.jar").get().asFile, "SHA-256")
@@ -558,7 +558,7 @@ fun requireWorldProfileCompletion(directory: File) {
         // Invalid schema is deliberately sent through the real registry. Require its exact
         // diagnostic once in each log, and keep checking every other line, including the stack.
         val rejection = if (directory == geologyTestRun) {
-            val logger = "[com.bettercontent.bettercaveencounters.DepthDirectorMod/]: "
+            val logger = "[com.goodcontent.depthscaledcaveencounters.DepthDirectorMod/]: "
             val begin = lines.indices.single { lines[it].endsWith(logger + "Geology fixture: begin schema 99 negative control") }
             val end = lines.indices.single { lines[it].endsWith(logger + "Geology fixture: end schema 99 negative control") }
             val index = (begin + 1 until end).single {
@@ -566,7 +566,7 @@ fun requireWorldProfileCompletion(directory: File) {
                     "Geological reload rejected; retaining last valid snapshot"
             }
             require(lines[index + 1] == "java.lang.IllegalArgumentException: Unsupported geological schema" &&
-                lines[index + 2].startsWith("\tat com.bettercontent.bettercaveencounters.GeologicalDefinition.parse(")) {
+                lines[index + 2].startsWith("\tat com.goodcontent.depthscaledcaveencounters.GeologicalDefinition.parse(")) {
                 "Wrong schema rejection in $log"
             }
             index
@@ -590,7 +590,7 @@ extra["caveFixtureGlmPackRoot"] = geologicalPackRoot
 extra["caveFixtureGlmWorldRun"] = worldTestRun
 extra["caveFixtureGlmGeologyRun"] = geologyTestRun
 extra["caveFixtureGlmProviders"] = mapOf(
-    "better-compat-fixes" to betterContentJar("better-compat-fixes", "better-compat-fixes-0.1.9.jar"),
-    "better-deaths-door" to betterContentJar("better-deaths-door", "better-deaths-door-1.0.0.jar"),
-    "better-gameplay-notices" to betterContentJar("better-gameplay-notices", "better-gameplay-notices-1.0.1.jar"))
+    "cross-mod-fixes-and-tweaks" to betterContentJar("cross-mod-fixes-and-tweaks", "cross-mod-fixes-and-tweaks-0.1.9.jar"),
+    "deaths-door-injuries-and-treatment" to betterContentJar("deaths-door-injuries-and-treatment", "deaths-door-injuries-and-treatment-1.0.0.jar"),
+    "hud-notification-library" to betterContentJar("hud-notification-library", "hud-notification-library-1.0.1.jar"))
 apply(from = "gradle/fixture-glm.gradle")

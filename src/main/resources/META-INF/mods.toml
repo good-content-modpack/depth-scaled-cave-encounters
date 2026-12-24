@@ -26,14 +26,14 @@ ordering="NONE"
 side="BOTH"
 
 [[dependencies.${mod_id}]]
-modId="better_deaths_door"
+modId="deaths_door"
 mandatory=false
 versionRange="[1.0.0,)"
 ordering="AFTER"
 side="BOTH"
 
 [[dependencies.${mod_id}]]
-modId="better_compat_fixes"
+modId="cross_mod_fixes"
 mandatory=true
 versionRange="[0.1.8,)"
 ordering="AFTER"

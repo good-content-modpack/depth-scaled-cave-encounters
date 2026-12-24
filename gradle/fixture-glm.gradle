@@ -38,7 +38,7 @@ def prepare = tasks.register('prepareFixtureGlmSnapshots') {
         def normalized = { String c -> c.replace('@jar', '').replaceAll(/_mapped_.*/, '') }
         // Bind current configured SDK roots, not a manually supplied conversation manifest.
         def configuredWorld = configurations.worldGameTestRuntimeOnly.allDependencies
-            .findAll { !(it.group in ['bettercontent.local', 'bettercontent.notices.local']) }
+            .findAll { !(it.group in ['goodcontent.local', 'goodcontent.notices.local']) }
             .collect { normalized("${it.group}:${it.name}:${it.version}") }.sort()
         def expectedWorld = scope.profiles.legacy.originals.collect { normalized(it.coordinate) }.sort()
         if (configuredWorld != expectedWorld) throw new GradleException('Actual owning world SDK graph differs from reviewed own GLM domain')

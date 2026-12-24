@@ -1,5 +1,5 @@
 {
-  "namespace": "better_cave_encounters",
+  "namespace": "depth_scaled_cave_encounters",
   "required_count": 12,
   "baseline": [
     "operatorInspectionIsReadOnlyAndHasNoForceCommand",

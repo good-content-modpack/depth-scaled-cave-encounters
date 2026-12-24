@@ -24,7 +24,7 @@ def require_inventory(actual, expected):
 
 
 def require_engine_filters(filters):
-    require(filters == ['better_cave_encounters_world_tests'] * 2,
+    require(filters == ['depth_scaled_cave_encounters_world_tests'] * 2,
             'Both selected engines must filter the explicit original template namespace')
 
 
@@ -65,23 +65,23 @@ def check_deep_void(pin, archive):
 def require_archive(archive, sources=False):
     with zipfile.ZipFile(archive) as z:
         names = z.namelist()
-        production = 'com/bettercontent/bettercaveencounters/DepthDirectorMod.' + ('java' if sources else 'class')
+        production = 'com/goodcontent/depthscaledcaveencounters/DepthDirectorMod.' + ('java' if sources else 'class')
         require(production in names, 'Production owning mod missing from archive')
         forbidden = ('DepthDirectorWorldGameTests', 'GeologicalWorldGameTests',
                      'DepthDirectorWorldTestMod', 'GeologicalDefinitionGameTests', 'CatalogueRootAccount', 'CatalogueRootAccess',
                      'CaveFixtureGlm', 'FixtureGlmLoadMixin', 'OriginalCodecDispatchProof', 'CodecDispatchLedger',
                      'RegistryCodecDecodeMixin', 'RootCodecBodyMixin', 'bc_cave_fixture_glm', 'glm-profiles.json',
                      'world-case-inventory.json', 'world-profile-inputs.json', 'world-initial-root-adaptations.json', 'native-case-inventory.json',
-                     'geological-qualification.json', 'data/better_cave_encounters_world_tests/')
+                     'geological-qualification.json', 'data/depth_scaled_cave_encounters_world_tests/')
         require(not any(any(token in n for token in forbidden) for n in names),
                 'Nonshipping fixture leaked into archive')
         require(names.count('META-INF/mods.toml') == 1, 'Missing/duplicate owning descriptor')
         descriptor = z.read('META-INF/mods.toml').decode()
-        require('better_cave_encounters_world_tests' not in descriptor, 'Second world mod descriptor leaked')
+        require('depth_scaled_cave_encounters_world_tests' not in descriptor, 'Second world mod descriptor leaked')
         require(len(re.findall(r'^\s*\[\[mods\]\]', descriptor, re.M)) == 1,
                 'Archive must describe exactly one owning mod')
         if not sources:
-            require(re.search(r'modId\s*=\s*"better_cave_encounters"', descriptor), 'Wrong owning runtime descriptor')
+            require(re.search(r'modId\s*=\s*"depth_scaled_cave_encounters"', descriptor), 'Wrong owning runtime descriptor')
 
 
 def rejects(body):
@@ -95,10 +95,10 @@ def rejects(body):
 def synthetic_archive(sources=False, leak=None, duplicate_descriptor=False, wrong_mod=False):
     memory = io.BytesIO()
     with zipfile.ZipFile(memory, 'w') as z:
-        z.writestr('com/bettercontent/bettercaveencounters/DepthDirectorMod.' + ('java' if sources else 'class'), '')
-        descriptor = '[[mods]]\nmodId="' + ('wrong_mod' if wrong_mod else 'better_cave_encounters') + '"\n'
+        z.writestr('com/goodcontent/depthscaledcaveencounters/DepthDirectorMod.' + ('java' if sources else 'class'), '')
+        descriptor = '[[mods]]\nmodId="' + ('wrong_mod' if wrong_mod else 'depth_scaled_cave_encounters') + '"\n'
         if duplicate_descriptor:
-            descriptor += '[[mods]]\nmodId="better_cave_encounters_world_tests"\n'
+            descriptor += '[[mods]]\nmodId="depth_scaled_cave_encounters_world_tests"\n'
         z.writestr('META-INF/mods.toml', descriptor)
         if leak:
             z.writestr(leak, '')
@@ -135,11 +135,11 @@ def restore_catalogue(text, spec, case):
 
 def check_source():
     inv = json.loads(INVENTORY.read_text())
-    require(inv['owning_mod'] == 'better_cave_encounters', 'Wrong owning mod')
+    require(inv['owning_mod'] == 'depth_scaled_cave_encounters', 'Wrong owning mod')
     require(inv['required_case_counts'] == {'world': 1, 'geology': 1}, 'Original 1/1 profiles changed')
     expected = [(c['profile_namespace'], c['method']) for c in inv['cases']]
     require({c['profile_namespace'] for c in inv['cases']} == {
-        'better_cave_encounters_world_tests', 'better_cave_encounters_geology_tests'}, 'Logical profile labels changed')
+        'depth_scaled_cave_encounters_world_tests', 'depth_scaled_cave_encounters_geology_tests'}, 'Logical profile labels changed')
     actual = []
     catalogue = json.loads((ROOT / 'gradle/world-catalogue-adaptations.json').read_text())
     require(set(catalogue) == {c['source'] for c in inv['cases']}, 'Wrong catalogue adaptation sources')
@@ -154,12 +154,12 @@ def check_source():
             require_initial_root_adaptation(restored, c)
             rejects(lambda: require_initial_root_adaptation(restored + '\n// unexpected change', c))
         require('@GameTestHolder' not in text, 'Automatic holder registration defeats selected profile')
-        require(c['engine_template_filter'] == 'better_cave_encounters_world_tests', 'Wrong engine template filter')
+        require(c['engine_template_filter'] == 'depth_scaled_cave_encounters_world_tests', 'Wrong engine template filter')
         methods = re.findall(r'@GameTest\(([^)]*)\)\s*public static void (\w+)\(', text)
         require(len(methods) == 1, 'World source must retain exactly one original real case')
         annotation, method = methods[0]
         require('templateNamespace = DepthDirectorWorldTestMod.MOD_ID' in annotation, 'Template namespace changed')
-        require(c['template_namespace'] == 'better_cave_encounters_world_tests' and c['template'] == 'director_cave', 'Template inventory changed')
+        require(c['template_namespace'] == 'depth_scaled_cave_encounters_world_tests' and c['template'] == 'director_cave', 'Template inventory changed')
         timeout = re.search(r'timeoutTicks\s*=\s*([\w_]+)', annotation).group(1)
         if not timeout.replace('_', '').isdigit():
             timeout = re.search(r'\b' + timeout + r'\s*=\s*([\d_]+)', text).group(1)
@@ -171,14 +171,14 @@ def check_source():
     require_inventory(actual, expected)
     filters = [c['engine_template_filter'] for c in inv['cases']]
     require_engine_filters(filters)
-    rejects(lambda: require_engine_filters([filters[0], 'better_cave_encounters_geology_tests']))
+    rejects(lambda: require_engine_filters([filters[0], 'depth_scaled_cave_encounters_geology_tests']))
     rejects(lambda: require_engine_filters(filters[:1]))
     rejects(lambda: require_inventory(actual[:-1], expected))
     rejects(lambda: require_inventory(actual + actual[:1], expected))
     rejects(lambda: require_inventory([actual[0], actual[0]], expected))
     rejects(lambda: require_inventory(actual + [('unexpected', 'alias')], expected))
     rejects(lambda: require_inventory([('wrong_namespace', actual[0][1]), actual[1]], expected))
-    production = ROOT / 'src/main/java/com/bettercontent/bettercaveencounters'
+    production = ROOT / 'src/main/java/com/goodcontent/depthscaledcaveencounters'
     saved = (production / 'DirectorSavedData.java').read_text()
     runtime = (production / 'DirectorRuntime.java').read_text()
     require('void recoveryUntil(long value) { recoveryUntil = value; }' in saved
@@ -195,31 +195,31 @@ def check_source():
             'Authored historical world descriptor must be retained unchanged')
     build = (ROOT / 'build.gradle.kts').read_text()
     require(build.count('resources.exclude("META-INF/mods.toml"') == 2, 'Both effective fixture resources must exclude old descriptor')
-    sentinel = 'data/better_cave_encounters_world_tests/loot_tables/policy_sentinel.json'
+    sentinel = 'data/depth_scaled_cave_encounters_world_tests/loot_tables/policy_sentinel.json'
     require('resources.exclude("META-INF/mods.toml", "' + sentinel + '")' in build, 'Legacy sentinel must be excluded')
     require('deeper-and-darker-659011' not in build, 'Unused legacy client-mixin dependency remains')
     for profile in ('worldGameTest', 'geologyGameTest'):
         require('getByName(property("mod_id") as String) { source(' + profile + ') }' in build, 'Fixture must mount on same owning mod')
-    require('create("better_cave_encounters_world_tests")' not in build, 'Second JPMS module remains')
-    require(build.count('property("forge.enabledGameTestNamespaces", "better_cave_encounters_world_tests")') == 2,
+    require('create("depth_scaled_cave_encounters_world_tests")' not in build, 'Second JPMS module remains')
+    require(build.count('property("forge.enabledGameTestNamespaces", "depth_scaled_cave_encounters_world_tests")') == 2,
             'Both world engines must filter the actual explicit template namespace')
-    require('property("forge.enabledGameTestNamespaces", "better_cave_encounters_geology_tests")' not in build,
+    require('property("forge.enabledGameTestNamespaces", "depth_scaled_cave_encounters_geology_tests")' not in build,
             'Logical geology profile label is not an engine template filter')
     world = (ROOT / inv['cases'][0]['source']).read_text()
     require('definitions.size() == 6' in world and '.containsAll(List.of(id("undead")' not in world,
             'Current catalogue must be strict exact six, never at-least old five')
     exact_set = re.search(r'\.equals\(Set\.of\(([^\n]+)\)\)', world)
     profile = json.loads((ROOT / 'src/worldGameTest/world-profile-inputs.json').read_text())
-    ids = sorted('better_cave_encounters:' + x for x in re.findall(r'id\("([^"]+)"\)', exact_set.group(1))) if exact_set else []
-    authored = sorted('better_cave_encounters:' + p.stem for p in
-                      (ROOT / 'src/main/resources/data/better_cave_encounters/director_ecologies').glob('*.json'))
+    ids = sorted('depth_scaled_cave_encounters:' + x for x in re.findall(r'id\("([^"]+)"\)', exact_set.group(1))) if exact_set else []
+    authored = sorted('depth_scaled_cave_encounters:' + p.stem for p in
+                      (ROOT / 'src/main/resources/data/depth_scaled_cave_encounters/director_ecologies').glob('*.json'))
     require(len(ids) == 6 and ids == profile['catalogue_ids'] == authored, 'Exact six IDs must equal current authored production catalogue')
     require(profile['depths'] == [-56, 0, 32] and profile['required_cohorts'] == 18
             and 'int[] DEPTHS = {-56, 0, 32}' in world
             and 'for (EcologyDefinition ecology : ecologies)' in world and 'for (int y : DEPTHS)' in world,
             'All six x three original depths must remain covered')
-    subscriber = (ROOT / 'src/worldGameTest/java/com/bettercontent/bettercaveencounters/worldtest/DepthDirectorWorldTestMod.java').read_text()
-    require('public static final String MOD_ID = "better_cave_encounters_world_tests";' in subscriber,
+    subscriber = (ROOT / 'src/worldGameTest/java/com/goodcontent/depthscaledcaveencounters/worldtest/DepthDirectorWorldTestMod.java').read_text()
+    require('public static final String MOD_ID = "depth_scaled_cave_encounters_world_tests";' in subscriber,
             'Original logical template namespace changed')
     require('@Mod.EventBusSubscriber(modid = DepthDirectorMod.MOD_ID, bus = Mod.EventBusSubscriber.Bus.MOD)' in subscriber,
             'Must subscribe to owning mod bus')
@@ -239,14 +239,14 @@ def check_source():
             require(package == config['package'] and source.stem in config['mixins'] and '@Mixin(' in text, 'Ordinary/unconfigured helper entered reserved Mixin namespace')
     for sources in (False, True):
         require_archive(synthetic_archive(sources), sources)
-        for leak in ('com/bettercontent/bettercaveencounters/CatalogueRootAccount.' + ('java' if sources else 'class'),
-                     'com/bettercontent/bettercaveencounters/CatalogueRootAccess.' + ('java' if sources else 'class'),
-                     'com/bettercontent/bettercaveencounters/GeologicalWorldGameTests.' + ('java' if sources else 'class'),
-                     'com/bettercontent/bettercaveencounters/worldtest/CaveFixtureGlm.' + ('java' if sources else 'class'),
-                     'com/bettercontent/bettercaveencounters/worldtest/mixin/FixtureGlmLoadMixin.' + ('java' if sources else 'class'),
-                     *('com/bettercontent/bettercaveencounters/worldtest/' + name + ('.java' if sources else '.class') for name in ('OriginalCodecDispatchProof', 'CodecDispatchLedger', 'mixin/RegistryCodecDecodeMixin', 'mixin/RootCodecBodyMixin')),
+        for leak in ('com/goodcontent/depthscaledcaveencounters/CatalogueRootAccount.' + ('java' if sources else 'class'),
+                     'com/goodcontent/depthscaledcaveencounters/CatalogueRootAccess.' + ('java' if sources else 'class'),
+                     'com/goodcontent/depthscaledcaveencounters/GeologicalWorldGameTests.' + ('java' if sources else 'class'),
+                     'com/goodcontent/depthscaledcaveencounters/worldtest/CaveFixtureGlm.' + ('java' if sources else 'class'),
+                     'com/goodcontent/depthscaledcaveencounters/worldtest/mixin/FixtureGlmLoadMixin.' + ('java' if sources else 'class'),
+                     *('com/goodcontent/depthscaledcaveencounters/worldtest/' + name + ('.java' if sources else '.class') for name in ('OriginalCodecDispatchProof', 'CodecDispatchLedger', 'mixin/RegistryCodecDecodeMixin', 'mixin/RootCodecBodyMixin')),
                      'bc_cave_fixture_glm.mixins.json', 'bc_cave_fixture_glm_scope.json', 'glm-profiles.json',
-                     'world-case-inventory.json', 'data/better_cave_encounters_world_tests/loot_tables/policy_sentinel.json'):
+                     'world-case-inventory.json', 'data/depth_scaled_cave_encounters_world_tests/loot_tables/policy_sentinel.json'):
             rejects(lambda leak=leak: require_archive(synthetic_archive(sources, leak), sources))
         rejects(lambda: require_archive(synthetic_archive(sources, duplicate_descriptor=True), sources))
     rejects(lambda: require_archive(synthetic_archive(wrong_mod=True)))
@@ -269,7 +269,7 @@ def main():
                     (ROOT / 'src/worldGameTest/glm-profiles.json').read_bytes(), 'Processed owning GLM scope differs')
             require((directory / 'bc_cave_fixture_glm.mixins.json').read_bytes() ==
                     (ROOT / 'src/worldGameTest/resources/bc_cave_fixture_glm.mixins.json').read_bytes(), 'Required processed observer config differs')
-            sentinel = directory / 'data/better_cave_encounters_world_tests/loot_tables/policy_sentinel.json'
+            sentinel = directory / 'data/depth_scaled_cave_encounters_world_tests/loot_tables/policy_sentinel.json'
             require(sentinel.is_file() == (directory == args.geology_resources), 'Sentinel must exist only in actual geology resources')
     if args.root_pin is not None or args.deep_void_archive is not None:
         require(args.root_pin is not None and args.deep_void_archive is not None, 'Both actual root pin and original archive required')

@@ -111,17 +111,17 @@
     }
   ],
   "pack_inputs": [
-    "kubejs/data/better_cave_encounters/**",
+    "kubejs/data/depth_scaled_cave_encounters/**",
     "kubejs/data/unearthed/tags/items/iron_ores.json",
     "kubejs/data/unearthed/tags/items/gold_ores.json",
-    "kubejs/data/better_compat_fixes/tags/entity_types/legacy_underground_ambient_denied.json",
+    "kubejs/data/cross_mod_fixes/tags/entity_types/legacy_underground_ambient_denied.json",
     "kubejs/server_scripts/policy/global_loot_progression.js",
     "kubejs/data/forge/loot_modifiers/global_loot_modifiers.json",
     "kubejs/server_scripts/progression/50_malum_soulstone_bootstrap.js",
     "kubejs/config/crafting_policy.json",
     "kubejs/config/quarantined_items.json",
-    "config/better_cave_encounters-common.toml",
-    "config/better_compat_fixes-common.toml",
+    "config/depth_scaled_cave_encounters-common.toml",
+    "config/cross_mod_fixes-common.toml",
     "config/iceandfire-common.toml",
     "config/endermanoverhaul.json",
     "config/goety/**",
@@ -244,14 +244,14 @@
   },
   "habitats": {
     "banded_sentinels": {
-      "raw_rock_tag": "better_cave_encounters:geology/banded_sentinels",
+      "raw_rock_tag": "depth_scaled_cave_encounters:geology/banded_sentinels",
       "former_ordinary": [
         "goety:frayed",
         "born_in_chaos_v1:decrepit_skeleton"
       ]
     },
     "black_stalking_caves": {
-      "raw_rock_tag": "better_cave_encounters:geology/black_stalking_caves",
+      "raw_rock_tag": "depth_scaled_cave_encounters:geology/black_stalking_caves",
       "former_ordinary": [
         "minecraft:spider",
         "born_in_chaos_v1:dread_hound",
@@ -260,7 +260,7 @@
       ]
     },
     "ivory_ossuary": {
-      "raw_rock_tag": "better_cave_encounters:geology/ivory_ossuary",
+      "raw_rock_tag": "depth_scaled_cave_encounters:geology/ivory_ossuary",
       "former_ordinary": [
         "born_in_chaos_v1:baby_skeleton",
         "born_in_chaos_v1:decrepit_skeleton",
@@ -269,7 +269,7 @@
       ]
     },
     "karst_nests": {
-      "raw_rock_tag": "better_cave_encounters:geology/karst_nests",
+      "raw_rock_tag": "depth_scaled_cave_encounters:geology/karst_nests",
       "former_ordinary": [
         "minecraft:silverfish",
         "minecraft:spider",
@@ -278,7 +278,7 @@
       ]
     },
     "mineral_rifts": {
-      "raw_rock_tag": "better_cave_encounters:geology/mineral_rifts",
+      "raw_rock_tag": "depth_scaled_cave_encounters:geology/mineral_rifts",
       "former_ordinary": [
         "endermanoverhaul:cave_enderman",
         "minecraft:endermite",
@@ -286,7 +286,7 @@
       ]
     },
     "ochre_tombs": {
-      "raw_rock_tag": "better_cave_encounters:geology/ochre_tombs",
+      "raw_rock_tag": "depth_scaled_cave_encounters:geology/ochre_tombs",
       "former_ordinary": [
         "goety:rattled",
         "goety:frayed",
@@ -295,7 +295,7 @@
       ]
     },
     "red_hunting_grounds": {
-      "raw_rock_tag": "better_cave_encounters:geology/red_hunting_grounds",
+      "raw_rock_tag": "depth_scaled_cave_encounters:geology/red_hunting_grounds",
       "former_ordinary": [
         "born_in_chaos_v1:dread_hound",
         "born_in_chaos_v1:baby_spider",
@@ -303,7 +303,7 @@
       ]
     },
     "rubble_burrows": {
-      "raw_rock_tag": "better_cave_encounters:geology/rubble_burrows",
+      "raw_rock_tag": "depth_scaled_cave_encounters:geology/rubble_burrows",
       "former_ordinary": [
         "minecraft:silverfish",
         "goety:web_spider",
@@ -312,7 +312,7 @@
       ]
     },
     "silt_carrion": {
-      "raw_rock_tag": "better_cave_encounters:geology/silt_carrion",
+      "raw_rock_tag": "depth_scaled_cave_encounters:geology/silt_carrion",
       "former_ordinary": [
         "born_in_chaos_v1:corpse_fly",
         "born_in_chaos_v1:baby_spider",
@@ -320,7 +320,7 @@
       ]
     },
     "silver_haunt": {
-      "raw_rock_tag": "better_cave_encounters:geology/silver_haunt",
+      "raw_rock_tag": "depth_scaled_cave_encounters:geology/silver_haunt",
       "former_ordinary": [
         "goety:wraith",
         "born_in_chaos_v1:restless_spirit",
