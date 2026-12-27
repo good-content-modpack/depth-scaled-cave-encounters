@@ -69,7 +69,12 @@ class RootAbiTest {
  @Test void explicitCavePositionCheckIsFinalAfterPathNotAnExtraProvisionalCallback() throws Exception {
   var locator=read("SpawnLocator");
   var provisional=locator.methods.stream().filter(m->calls(m,PREFIX+"RootReplacementBody","provisionalGeometry")==1).findFirst().orElseThrow();
-  var end=locator.methods.stream().filter(m->calls(m,PREFIX+"RootReplacementBody","finalAdmission")==1).findFirst().orElseThrow();
+  // Both the original spawn and the replacement now check final admission. The latter
+  // is the predicate on the replacement body, not the supplier that adds the original.
+  var finals=locator.methods.stream().filter(m->calls(m,PREFIX+"RootReplacementBody","finalAdmission")==1).toList();
+  assertEquals(2, finals.size());
+  var end=finals.stream().filter(m->m.desc.endsWith(")Z")).findFirst().orElseThrow();
+  for(var candidate:finals)assertEquals(1,calls(candidate,PREFIX+"SpawnLocator","eventSpawnPositionAllowed"));
   assertEquals(0,calls(provisional,PREFIX+"SpawnLocator","eventSpawnPositionAllowed"));
   assertEquals(1,calls(end,PREFIX+"SpawnLocator","eventSpawnPositionAllowed"));
   assertEquals(1,calls(method(locator,"finishSpawn"),PREFIX+"SpawnLocator","eventSpawnPositionAllowed"));

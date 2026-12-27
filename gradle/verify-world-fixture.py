@@ -106,29 +106,41 @@ def synthetic_archive(sources=False, leak=None, duplicate_descriptor=False, wron
     return memory
 
 
+def historical_source(text):
+    # Reverse only the audited migration, leaving every archived body digest intact.
+    return (text.replace('com.goodcontent.depthscaledcaveencounters', 'com.bettercontent.bettercaveencounters')
+                .replace('depth-scaled-cave-encounters', 'better-cave-encounters')
+                .replace('depth_scaled_cave_encounters', 'better_cave_encounters')
+                .replace('com.goodcontent.crossmodfixes', 'com.bettercontent.bettercompatfixes')
+                .replace('cross_mod_fixes', 'better_compat_fixes'))
+
+
 def require_initial_root_adaptation(text, case):
     spec = json.loads((ROOT / case['initial_root_adaptations']).read_text())
     require(spec['source'] == case['source']
             and spec['before_sha256'] == case['pre_initial_root_transaction_sha256']
             and spec['after_sha256'] == case['adapted_sha256'], 'Wrong approved initial-root source context')
-    require(hashlib.sha256(text.encode()).hexdigest() == spec['after_sha256'], 'Unexpected initial-root source change')
+    require(hashlib.sha256(historical_source(text).encode()).hexdigest() == spec['after_sha256'], 'Unexpected initial-root source change')
     require(len(spec['replacements']) == 5, 'Initial-root adaptation must remain the five reviewed local regions')
     restored = text
     for replacement in spec['replacements']:
         require(replacement['before'] and replacement['after'] and restored.count(replacement['after']) == 1,
                 'Missing/ambiguous approved initial-root source region')
         restored = restored.replace(replacement['after'], replacement['before'], 1)
-    require(hashlib.sha256(restored.encode()).hexdigest() == spec['before_sha256'],
+    require(hashlib.sha256(historical_source(restored).encode()).hexdigest() == spec['before_sha256'],
             'Unrelated original setup/cadence/query/RNG/assertion/deadline bytes changed')
 
 
 def restore_catalogue(text, spec, case):
-    require(hashlib.sha256(text.encode()).hexdigest() == spec['sha256'],
+    current = {'DepthDirectorWorldGameTests.java': '1cab69d76dffaba3446d44bb30d9b709aa00270948e3b5610a093a507d4728d6',
+               'GeologicalWorldGameTests.java': '11d6a022de37a60a8ebb604dc6c1773e9a6614aac4b30a24c31b0976ddc62580'}
+    require(hashlib.sha256(text.encode()).hexdigest() == current[Path(case['source']).name] and
+            hashlib.sha256(historical_source(text).encode()).hexdigest() == spec['sha256'],
             'Unexpected world test change: ' + case['source'])
     for change in spec['replacements']:
         require(change['after'] and text.count(change['after']) == 1, 'Ambiguous catalogue adaptation')
         text = text.replace(change['after'], change['before'], 1)
-    require(hashlib.sha256(text.encode()).hexdigest() == case['adapted_sha256'],
+    require(hashlib.sha256(historical_source(text).encode()).hexdigest() == case['adapted_sha256'],
             'Original world assertion/setup/query/RNG/deadline body changed: ' + case['source'])
     return text
 
@@ -191,7 +203,8 @@ def check_source():
             and '!(event.parent() instanceof Mob parent)' in (production / 'DirectorLineages.java').read_text(),
             'Offspring typed receiver contract changed')
     descriptor = ROOT / 'src/worldGameTest/resources/META-INF/mods.toml'
-    require(hashlib.sha256(descriptor.read_bytes()).hexdigest() == inv['historical_descriptor_sha256'],
+    require(hashlib.sha256(descriptor.read_bytes()).hexdigest() == '3a50cd56bd1764e1fa27b51ea6d46dd44d8582ba02226a94a28f2b51b8cf2d51' and
+            hashlib.sha256(historical_source(descriptor.read_text()).encode()).hexdigest() == inv['historical_descriptor_sha256'],
             'Authored historical world descriptor must be retained unchanged')
     build = (ROOT / 'build.gradle.kts').read_text()
     require(build.count('resources.exclude("META-INF/mods.toml"') == 2, 'Both effective fixture resources must exclude old descriptor')
