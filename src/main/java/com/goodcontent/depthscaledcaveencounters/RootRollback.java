@@ -15,7 +15,12 @@ final class RootRollback {
                               Consumer<Throwable> freezePaidAccount) {
         Throwable failure = null;
         for (T entity : entities) {
-            try { if (!alreadyRemoved.test(entity)) discard.accept(entity); }
+            try {
+                if (!alreadyRemoved.test(entity)) {
+                    discard.accept(entity);
+                    if (!alreadyRemoved.test(entity)) throw new IllegalStateException("Native discard left an owned entity alive");
+                }
+            }
             catch (RuntimeException | Error error) {
                 if (failure == null) failure = error; else if (failure != error) failure.addSuppressed(error);
             }

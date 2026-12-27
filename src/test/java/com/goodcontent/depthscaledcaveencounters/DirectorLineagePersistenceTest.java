@@ -2,7 +2,9 @@ package com.goodcontent.depthscaledcaveencounters;
 
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
+import java.util.Map;
 import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -43,7 +45,28 @@ class DirectorLineagePersistenceTest {
         assertEquals(saved,restored);
         var entry=restored.getList("Lineages",Tag.TAG_COMPOUND).getCompound(0);
         assertEquals(ACTUAL,entry.getList("DeadMembers",Tag.TAG_COMPOUND).getCompound(0).getUUID("Id"));
+        assertEquals(1, entry.getList("Members", Tag.TAG_COMPOUND).size());
+        assertEquals(ACTUAL, entry.getList("Members", Tag.TAG_COMPOUND).getCompound(0).getUUID("Id"));
         assertTrue(entry.getList("Heavies",Tag.TAG_COMPOUND).isEmpty());
+    }
+    @Test void restoredUntaggedMemberFindsItsOriginalPaidAccountAndCannotReplaceIt() {
+        var species = new ResourceLocation("fixture", "child");
+        var policy = new GeologicalDefinition.Offspring(3, 0, Map.of(species, 3));
+        var data = new DirectorLineages();
+        var family = data.beginFamily(ORIGINAL, ENCOUNTER, FAMILY, policy, true);
+        family.replaceInitialRoot(ACTUAL, true);
+        family.credits.reserve(species);
+        family.pending = false;
+        var original = data.save(new CompoundTag());
+        var reloaded = DirectorLineages.load(original);
+        var retained = reloaded.savedMember(ACTUAL);
+        assertNotNull(retained);
+        assertEquals(ORIGINAL, retained.id);
+        assertEquals(2, retained.credits.remaining());
+        assertEquals(Map.of(species, 1), retained.credits.counts());
+        assertNull(reloaded.beginFamily(ORIGINAL, UUID.randomUUID(), FAMILY, policy, false));
+        assertNull(reloaded.beginFamily(ACTUAL, UUID.randomUUID(), FAMILY, policy, false));
+        assertEquals(original, reloaded.save(new CompoundTag()));
     }
     @Test void transferRemovesOriginalHeavyAndDeadAliases() {
         var data=new DirectorLineages();
@@ -53,6 +76,19 @@ class DirectorLineagePersistenceTest {
         assertTrue(family.heavies.isEmpty()); assertTrue(family.dead.isEmpty());
         assertEquals(ORIGINAL,family.id);
     }
+    @Test void savingBetweenFinalRemovalAndEndTickCannotReviveAnEmptyFamily() {
+        var data = new DirectorLineages();
+        var family = data.beginFamily(ORIGINAL, ENCOUNTER, FAMILY, GeologicalDefinition.Offspring.NONE, false);
+        family.pending = false;
+        var oldSave = data.save(new CompoundTag());
+        oldSave.getList("Lineages", Tag.TAG_COMPOUND).getCompound(0).put("Members", new net.minecraft.nbt.ListTag());
+        var repaired = DirectorLineages.load(oldSave);
+        assertTrue(repaired.isDirty());
+        assertTrue(repaired.save(new CompoundTag()).getList("Lineages", Tag.TAG_COMPOUND).isEmpty());
+        family.members.clear();
+        assertTrue(data.save(new CompoundTag()).getList("Lineages", Tag.TAG_COMPOUND).isEmpty());
+    }
+
     @Test void committedFamilyCannotBeReplacedAgain() {
         var data=new DirectorLineages();
         var family=data.beginFamily(ORIGINAL,ENCOUNTER,FAMILY,GeologicalDefinition.Offspring.NONE,false);

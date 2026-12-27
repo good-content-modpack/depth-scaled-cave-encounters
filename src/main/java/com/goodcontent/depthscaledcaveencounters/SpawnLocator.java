@@ -53,11 +53,16 @@ final class SpawnLocator {
     }
 
     static Optional<BlockPos> approach(ServerLevel level, List<ServerPlayer> players, RandomSource random, int sector) {
+        return approach(level, players, random, sector, ignored -> true);
+    }
+
+    static Optional<BlockPos> approach(ServerLevel level, List<ServerPlayer> players, RandomSource random, int sector,
+                                       Predicate<BlockPos> corridor) {
         if (players.isEmpty()) return Optional.empty();
         Mob probe = EntityType.ZOMBIE.create(level);
         if (probe == null) return Optional.empty();
         ensureApproachRange(probe);
-        Candidate candidate = candidate(level, players, players.get(random.nextInt(players.size())).position(), random, sector, probe);
+        Candidate candidate = candidate(level, players, players.get(random.nextInt(players.size())).position(), random, sector, probe, corridor);
         probe.discard();
         return candidate == null ? Optional.empty() : Optional.of(candidate.position);
     }
@@ -94,7 +99,15 @@ final class SpawnLocator {
     static SpawnResult spawnAt(ServerLevel level, List<ServerPlayer> players, EcologyRegistry.Blend blend,
                                double depth, RandomSource random, BlockPos position, boolean allowHeavy,
                                int maximumCost, Predicate<EcologyDefinition.Entry> selectable, RootAuthority authority) {
-        if (players.isEmpty()) return SpawnResult.failed();
+        return spawnAt(level, players, blend, depth, random, position, allowHeavy, maximumCost, selectable, authority,
+                ignored -> true);
+    }
+
+    static SpawnResult spawnAt(ServerLevel level, List<ServerPlayer> players, EcologyRegistry.Blend blend,
+                               double depth, RandomSource random, BlockPos position, boolean allowHeavy,
+                               int maximumCost, Predicate<EcologyDefinition.Entry> selectable, RootAuthority authority,
+                               Predicate<BlockPos> corridor) {
+        if (players.isEmpty() || !corridor.test(position)) return SpawnResult.failed();
         boolean mapped = GeologicalRegistry.INSTANCE.sample(level, position).mapped();
         for (int attempt = 0; attempt < 8; attempt++) {
             Selection selection;
@@ -116,7 +129,7 @@ final class SpawnLocator {
             ensureApproachRange(mob);
             Candidate candidate = validateCandidate(level, players, position, mob).orElse(null);
             if (candidate == null) { mob.discard(); continue; }
-            SpawnResult result = finishSpawn(level, candidate, selection, policy, mob, random, players, authority);
+            SpawnResult result = finishSpawn(level, candidate, selection, policy, mob, random, players, authority, corridor);
             if (result.spawned() || result.terminal()) return result;
         }
         return SpawnResult.failed();
@@ -124,12 +137,12 @@ final class SpawnLocator {
 
     private static SpawnResult finishSpawn(ServerLevel level, Candidate candidate, Selection selection,
                                            GeologicalDefinition.Offspring policy, Mob mob, RandomSource random,
-                                           List<ServerPlayer> players, RootAuthority authority) {
+                                           List<ServerPlayer> players, RootAuthority authority, Predicate<BlockPos> corridor) {
         mob.moveTo(candidate.position.getX() + 0.5, candidate.position.getY(), candidate.position.getZ() + 0.5,
                 random.nextFloat() * 360.0F, 0.0F);
         if (!eventSpawnPositionAllowed(mob, level) || !level.noCollision(mob)
                 || !level.getWorldBorder().isWithinBounds(mob.getBoundingBox())
-                || !DirectorRuntime.INSTANCE.reserveAdmission(level.getServer())) {
+                || !corridor.test(mob.blockPosition()) || !DirectorRuntime.INSTANCE.reserveAdmission(level.getServer())) {
             mob.discard();
             return SpawnResult.failed();
         }
@@ -138,9 +151,10 @@ final class SpawnLocator {
             bindCombatTarget(mob, candidate.target);
             mob.getPersistentData().putString("DepthDirectorSpawnHabitat", selection.habitat);
             admission.prepareReplacement(
-                    actual -> RootReplacementBody.provisionalGeometry(level, players, candidate.target, actual),
+                    actual -> RootReplacementBody.provisionalGeometry(level, players, candidate.target, actual)
+                            && corridor.test(actual.blockPosition()),
                     actual -> RootReplacementBody.finalAdmission(level, players, candidate.target, actual)
-                            && eventSpawnPositionAllowed(actual, level),
+                            && eventSpawnPositionAllowed(actual, level) && corridor.test(actual.blockPosition()),
                     actual -> {
                         ensureApproachRange(actual);
                         bindCombatTarget(actual, candidate.target);
@@ -158,9 +172,11 @@ final class SpawnLocator {
                     return new SpawnResult(true, actual, ForgeRegistries.ENTITY_TYPES.getKey(actual.getType()),
                             selection.cost + policy.credits(), selection.role, false, selection.entity, true, mob.getUUID());
                 }
-                if (mob.isSpawnCancelled() || !admission.validFinalizedSize() || validateCandidate(level, players, candidate.position, mob).isEmpty()
-                        || !eventSpawnPositionAllowed(mob, level)
-                        || !level.getWorldBorder().isWithinBounds(mob.getBoundingBox()) || !level.addFreshEntity(mob)) {
+                if (mob.isSpawnCancelled() || !admission.validFinalizedSize() || !eventSpawnPositionAllowed(mob, level)
+                        || !mob.blockPosition().equals(candidate.position)
+                        || !RootReplacementBody.finalAdmission(level, players, candidate.target, mob)
+                        || !corridor.test(mob.blockPosition()) || !level.addFreshEntity(mob)
+                        || !mob.blockPosition().equals(candidate.position) || !corridor.test(mob.blockPosition())) {
                     mob.discard();
                     return SpawnResult.failed();
                 }
@@ -207,7 +223,7 @@ final class SpawnLocator {
         AttributeInstance followRange = mob.getAttribute(Attributes.FOLLOW_RANGE);
         if (followRange == null) return;
         followRange.removeModifier(APPROACH_RANGE_MODIFIER);
-        double required = DirectorConfig.SPAWN_MAXIMUM_RADIUS.get() + 8.0;
+        double required = maximumSpawnRadius() + 8.0;
         double addition = required - followRange.getValue();
         if (addition > 0.0) {
             followRange.addPermanentModifier(new AttributeModifier(APPROACH_RANGE_MODIFIER,
@@ -262,9 +278,9 @@ final class SpawnLocator {
     }
 
     private static Candidate candidate(ServerLevel level, List<ServerPlayer> players, Vec3 anchor,
-                                       RandomSource random, int sector, Mob mob) {
+                                       RandomSource random, int sector, Mob mob, Predicate<BlockPos> corridor) {
         int minimum = DirectorConfig.SPAWN_MINIMUM_RADIUS.get();
-        int maximum = Math.max(minimum, DirectorConfig.SPAWN_MAXIMUM_RADIUS.get());
+        int maximum = maximumSpawnRadius();
         for (int attempt = 0; attempt < 48; attempt++) {
             BlockPos sample = samplePosition(anchor, random, sector, minimum, maximum);
             int x = sample.getX();
@@ -274,15 +290,19 @@ final class SpawnLocator {
                 BlockPos position = new BlockPos(x, startY - offset, z);
                 if (!level.hasChunkAt(position)) break;
                 Candidate candidate = validateCandidate(level, players, position, mob).orElse(null);
-                if (candidate != null) return candidate;
+                if (candidate != null && corridor.test(position)) return candidate;
                 if (isFloor(level, position)) break;
             }
         }
         return null;
     }
 
+    static int maximumSpawnRadius() {
+        return DirectorPolicy.maximumSpawnRadius(DirectorConfig.SPAWN_MINIMUM_RADIUS.get(), DirectorConfig.SPAWN_MAXIMUM_RADIUS.get());
+    }
+
     static BlockPos samplePosition(Vec3 anchor, RandomSource random, int sector, int minimum, int maximum) {
-        int safeMaximum = Math.max(minimum, maximum);
+        int safeMaximum = DirectorPolicy.maximumSpawnRadius(minimum, maximum);
         double angle = sector >= 0
                 ? (sector + random.nextDouble()) * Math.PI / 4.0
                 : random.nextDouble() * Math.PI * 2.0;

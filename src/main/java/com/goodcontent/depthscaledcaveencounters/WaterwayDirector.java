@@ -2,6 +2,7 @@ package com.goodcontent.depthscaledcaveencounters;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -15,10 +16,10 @@ import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
 import net.minecraftforge.event.ForgeEventFactory;
-import net.minecraftforge.registries.ForgeRegistries;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Function;
 
 /** Bounded pressure for open waterways, independent of underground cave encounters. */
 final class WaterwayDirector {
@@ -83,25 +84,39 @@ final class WaterwayDirector {
                 mob -> mob.getPersistentData().getBoolean(WATERWAY_MOB)).size();
     }
 
-    private boolean spawnPacket(ServerPlayer player, WaterwayRegistry.Definition definition) {
-        List<WaterwayRegistry.Entry> available = new ArrayList<>();
+    record Available<T>(WaterwayRegistry.Entry entry, T type) {}
+
+    static <T> List<Available<T>> available(WaterwayRegistry.Definition definition,
+            Function<ResourceLocation,T> exactType) {
+        List<Available<T>> result = new ArrayList<>();
         for (WaterwayRegistry.Entry entry : definition.roster()) {
-            EntityType<?> type = ForgeRegistries.ENTITY_TYPES.getValue(entry.entity());
-            if (type != null) available.add(entry);
+            T type = exactType.apply(entry.entity());
+            if (type != null) result.add(new Available<>(entry, type));
         }
+        return result;
+    }
+
+    private boolean spawnPacket(ServerPlayer player, WaterwayRegistry.Definition definition) {
+        var available = available(definition, ExactEntityTypes::resolve);
         if (available.isEmpty()) return false;
-        int totalWeight = available.stream().mapToInt(WaterwayRegistry.Entry::weight).sum();
+        int totalWeight = available.stream().mapToInt(candidate -> candidate.entry().weight()).sum();
         int roll = random.nextInt(totalWeight);
-        WaterwayRegistry.Entry chosen = available.get(0);
-        for (WaterwayRegistry.Entry entry : available) {
-            roll -= entry.weight();
-            if (roll < 0) { chosen = entry; break; }
+        var chosen = available.get(0);
+        for (var candidate : available) {
+            roll -= candidate.entry().weight();
+            if (roll < 0) { chosen = candidate; break; }
         }
-        EntityType<?> type = ForgeRegistries.ENTITY_TYPES.getValue(chosen.entity());
-        if (type == null) return false;
+        var selected = chosen;
+        return fillPacket(selected.entry().count(), () -> localThreats(player), () -> spawnOne(player, selected.type())) > 0;
+    }
+
+    static int fillPacket(int desired, java.util.function.IntSupplier local, java.util.function.BooleanSupplier insert) {
+        int room = Math.max(0, MAX_LOCAL_THREATS - local.getAsInt());
         int spawned = 0;
-        for (int index = 0; index < chosen.count(); index++) if (spawnOne(player, type)) spawned++;
-        return spawned > 0;
+        for (int index = 0; index < desired && spawned < room && local.getAsInt() < MAX_LOCAL_THREATS; index++) {
+            if (insert.getAsBoolean()) spawned++;
+        }
+        return spawned;
     }
 
     private boolean spawnOne(ServerPlayer player, EntityType<?> type) {
@@ -119,16 +134,39 @@ final class WaterwayDirector {
                     || !level.getFluidState(pos.above()).is(FluidTags.WATER)) continue;
             mob.moveTo(x + 0.5, y, z + 0.5, random.nextFloat() * 360.0F, 0.0F);
             if (!level.noCollision(mob) || !level.getWorldBorder().isWithinBounds(mob.getBoundingBox())) continue;
+            return insert(player, level, mob, pos);
+        }
+        mob.discard();
+        return false;
+    }
+
+    private boolean insert(ServerPlayer player, ServerLevel level, Mob mob, BlockPos pos) {
+        var runtime = DirectorRuntime.INSTANCE;
+        var server = level.getServer();
+        if (runtime.tracksMob(mob.getUUID()) || DirectorLineages.hasLoadedIncumbent(server, mob)
+                || !runtime.reserveAdmission(server)) {
+            mob.discard();
+            return false;
+        }
+        boolean committed = false;
+        boolean attemptedJoin = false;
+        try {
             ForgeEventFactory.onFinalizeSpawn(mob, level, level.getCurrentDifficultyAt(pos), MobSpawnType.EVENT, null, null);
+            if (mob.isSpawnCancelled() || !exposed(player) || player.serverLevel() != level
+                    || localThreats(player) >= MAX_LOCAL_THREATS || runtime.tracksMob(mob.getUUID()) || DirectorLineages.hasLoadedIncumbent(server, mob)) return false;
             mob.addTag(SpawnLocator.PROVENANCE_TAG);
             mob.getPersistentData().putBoolean(SpawnLocator.PROVENANCE_NBT, true);
             mob.getPersistentData().putBoolean(WATERWAY_MOB, true);
             mob.getPersistentData().putUUID(SpawnLocator.TARGET_NBT, player.getUUID());
             mob.setTarget(player);
-            if (level.addFreshEntity(mob)) return true;
-            break;
+            attemptedJoin = true;
+            committed = level.addFreshEntity(mob) && level.getEntity(mob.getUUID()) == mob;
+            return committed;
+        } finally {
+            if (!committed) {
+                if (attemptedJoin && !DirectorLineages.hasLoadedIncumbent(server, mob)) runtime.removeMob(mob.getUUID());
+                mob.discard();
+            }
         }
-        mob.discard();
-        return false;
     }
 }

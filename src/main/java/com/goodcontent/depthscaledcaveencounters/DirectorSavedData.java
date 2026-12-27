@@ -52,20 +52,26 @@ public final class DirectorSavedData extends SavedData {
             CompoundTag entry = list.getCompound(index);
             if (!entry.hasUUID("Player")) continue;
             Track track = new Track();
-            track.pressure = DepthMath.clamp(entry.getDouble("Pressure"), 0.0, 1.0);
+            track.pressure = DepthMath.clamp(finite(entry.getDouble("Pressure"), 0.0), 0.0, 1.0);
             track.recoveryUntil = entry.getLong("RecoveryUntil");
             track.bossCooldownUntil = entry.getLong("BossCooldownUntil");
             track.completedSurge = entry.getBoolean("CompletedSurge");
             track.probeFailures = entry.getInt("ProbeFailures");
-            track.jitter = entry.contains("Jitter") ? DepthMath.clamp(entry.getDouble("Jitter"), 0.0, 1.0) : 0.5;
-            track.injuryRelief = Math.max(0.0, entry.getDouble("InjuryRelief"));
+            track.jitter = entry.contains("Jitter", Tag.TAG_ANY_NUMERIC)
+                    ? DepthMath.clamp(finite(entry.getDouble("Jitter"), 0.5), 0.0, 1.0) : 0.5;
+            track.injuryRelief = DepthMath.clamp(finite(entry.getDouble("InjuryRelief"), 0.0), 0.0, Integer.MAX_VALUE);
             track.lastObservedMaims = Math.max(0, entry.getInt("LastObservedMaims"));
             track.aquaticProgress = Math.max(0, entry.getInt("AquaticProgress"));
             track.aquaticCadence = Math.max(0, entry.getInt("AquaticCadence"));
+            if (track.aquaticProgress > track.aquaticCadence) track.aquaticProgress = 0;
             track.aquaticRetryAt = Math.max(0L, entry.getLong("AquaticRetryAt"));
             data.tracks.put(entry.getUUID("Player"), track);
         }
         return data;
+    }
+
+    private static double finite(double value, double fallback) {
+        return Double.isFinite(value) ? value : fallback;
     }
 
     @Override
@@ -105,6 +111,7 @@ public final class DirectorSavedData extends SavedData {
             copy.completedSurge = completedSurge;
             copy.jitter = jitter;
             copy.injuryRelief = injuryRelief;
+            copy.probeFailures = probeFailures;
             copy.lastObservedMaims = lastObservedMaims;
             return copy;
         }

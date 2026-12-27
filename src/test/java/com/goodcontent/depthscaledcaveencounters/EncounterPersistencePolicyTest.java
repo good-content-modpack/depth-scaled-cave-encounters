@@ -38,7 +38,7 @@ class EncounterPersistencePolicyTest {
         BlockPos corridor = new BlockPos(12, -38, 27);
 
         EncounterPersistencePolicy.PacketState restored = EncounterPersistencePolicy.restorePacket(
-                1, 10_040L, corridor, 5, true, 3, true,
+                1, 10_040L, corridor, 5, true, 3, 3, true,
                 Map.of(mob, 1), true, Map.of(mob, 1));
 
         assertEquals(10_040L, restored.telegraphUntil());
@@ -53,7 +53,7 @@ class EncounterPersistencePolicyTest {
     @Test
     void malformedOrLegacyPacketStateCannotResumeQueuedWorkWithoutItsCorridor() {
         EncounterPersistencePolicy.PacketState restored = EncounterPersistencePolicy.restorePacket(
-                0, 10_040L, null, 2, true, 4, true,
+                0, 10_040L, null, 2, true, 4, 6, true,
                 Map.of(), false, Map.of());
 
         assertEquals(-1L, restored.telegraphUntil());
@@ -69,10 +69,33 @@ class EncounterPersistencePolicyTest {
     void missingPerPacketCountsFallsBackToEncounterCountsConservatively() {
         ResourceLocation mob = new ResourceLocation("example", "heavy");
         EncounterPersistencePolicy.PacketState restored = EncounterPersistencePolicy.restorePacket(
-                1, -1L, new BlockPos(1, 2, 3), -1, false, 2, true,
+                1, -1L, new BlockPos(1, 2, 3), -1, false, 2, 6, true,
                 Map.of(), false, Map.of(mob, 2));
 
         assertEquals(Map.of(mob, 2), restored.packetCounts());
+    }
+
+    @Test void queueBoundAndCompletedSentinelRejectContradictorySaveRecords() {
+        var corridor = new BlockPos(1, -2, 3);
+        int cap = DirectorPolicy.packetSize(0, 14, 2);
+        assertEquals(12, cap);
+        assertEquals(cap, EncounterPersistencePolicy.restorePacket(1, -1L, corridor, 2, false, cap, cap, false,
+                Map.of(), true, Map.of()).queued());
+        assertEquals(null, EncounterPersistencePolicy.restorePacket(1, -1L, corridor, 2, false, cap + 1, cap, false,
+                Map.of(), true, Map.of()).position());
+        assertEquals(null, EncounterPersistencePolicy.restorePacket(1, -2L, corridor, 2, false, 1, cap, false,
+                Map.of(), true, Map.of()).position());
+        assertEquals(null, EncounterPersistencePolicy.restorePacket(1, -1L, corridor, 2, true, 1, cap, false,
+                Map.of(), true, Map.of()).position());
+        assertEquals(null, EncounterPersistencePolicy.restorePacket(1, 50L, corridor, 2, false, 1, cap, false,
+                Map.of(), true, Map.of()).position());
+        assertEquals(50L, EncounterPersistencePolicy.restorePacket(1, 50L, corridor, 2, false, 0, cap, false,
+                Map.of(), true, Map.of()).telegraphUntil());
+    }
+
+    @Test void samplingAndPursuitUseTheSameEffectiveMaximumEvenWhenConfigIsInverted() {
+        assertEquals(96, DirectorPolicy.maximumSpawnRadius(96, 32));
+        assertEquals(128, DirectorPolicy.maximumSpawnRadius(96, 128));
     }
 
     private static int sum(int[] values) {

@@ -29,7 +29,7 @@ final class BossPolicy {
     }
 
     static boolean accepts(ResourceLocation boss, EcologyDefinition.Entry candidate) {
-        return boss == null ? candidate.role() != EcologyDefinition.Role.BOSS
+        return boss == null ? candidate.role() != EcologyDefinition.Role.BOSS && !isBoss(candidate.entity())
                 : candidate.role() == EcologyDefinition.Role.BOSS && candidate.entity().equals(boss);
     }
 

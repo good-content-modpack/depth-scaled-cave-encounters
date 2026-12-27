@@ -1,5 +1,8 @@
 package com.goodcontent.depthscaledcaveencounters;
 
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.phys.Vec3;
+
 import java.util.List;
 import java.util.UUID;
 
@@ -17,6 +20,19 @@ final class DirectorPolicy {
     static final int PACKET_TELEGRAPH_TICKS = 40;
 
     private DirectorPolicy() {}
+
+    private static double horizontalDistanceSquared(BlockPos floor, Vec3 position) {
+        double dx = floor.getX() + 0.5 - position.x, dz = floor.getZ() + 0.5 - position.z;
+        return dx * dx + dz * dz;
+    }
+
+    static boolean packetRange(BlockPos floor, Vec3 target, List<Vec3> observers, int minimum, int maximum) {
+        double minSquared = minimum * (double) minimum;
+        double maxRadius = Math.max(minimum, maximum);
+        double targetDistance = horizontalDistanceSquared(floor, target);
+        return targetDistance >= minSquared && targetDistance <= maxRadius * maxRadius
+                && observers.stream().allMatch(observer -> horizontalDistanceSquared(floor, observer) >= minSquared);
+    }
 
     static double cadenceSeconds(int minimum, int maximum, double jitter) {
         return DepthMath.lerp(minimum, maximum, jitter);
@@ -48,12 +64,16 @@ final class DirectorPolicy {
 
     static PopulationLimits scaleForPlayers(Profile profile, int playerCount, int globalCap) {
         int players = Math.max(0, playerCount);
-        return new PopulationLimits(profile.budgetPerPlayer * players,
-                Math.min(Math.max(0, globalCap), profile.activeTargetPerPlayer * players));
+        return new PopulationLimits((int)Math.min(Integer.MAX_VALUE, (long)Math.max(0, profile.budgetPerPlayer) * players),
+                (int)Math.min(Math.max(0, globalCap), (long)Math.max(0, profile.activeTargetPerPlayer) * players));
     }
 
     static int packetSize(int active, int activeTarget, int playerCount) {
-        return Math.max(0, Math.min(activeTarget - active, MAX_QUEUED_PER_PLAYER * Math.max(0, playerCount)));
+        return (int)Math.max(0L, Math.min((long)activeTarget - Math.max(0, active), (long)MAX_QUEUED_PER_PLAYER * Math.max(0, playerCount)));
+    }
+
+    static int maximumSpawnRadius(int minimum, int requestedMaximum) {
+        return Math.max(minimum, requestedMaximum);
     }
 
     static double injuryRate(double averageActiveMaims) {
@@ -93,6 +113,21 @@ final class DirectorPolicy {
     static int nextSectorAfterSpawn(int warnedSector, boolean maximizeDirections, boolean spawned) {
         if (!maximizeDirections || !spawned) return warnedSector;
         return Math.floorMod(warnedSector + 1, 8);
+    }
+
+    record SplitBudget(int[] remaining, int[] spent) {}
+
+    static SplitBudget splitBudget(int remaining, int spent, List<Integer> partySizes, int budgetPerPlayer) {
+        int[] spentParts = allocateConserved(spent, partySizes);
+        List<Integer> room = java.util.stream.IntStream.range(0, partySizes.size()).mapToObj(index ->
+                (int)Math.max(0, Math.min(Integer.MAX_VALUE, (long)Math.max(0, budgetPerPlayer) * partySizes.get(index) - spentParts[index])))
+                .toList();
+        int service = (int)Math.min(Math.max(0, remaining), room.stream().mapToLong(Integer::longValue).sum());
+        return new SplitBudget(allocateConserved(service, room), spentParts);
+    }
+
+    static void detachEncounterOwners(java.util.Map<UUID, UUID> mobOwners, java.util.Set<UUID> retiredOwners) {
+        mobOwners.values().removeIf(retiredOwners::contains);
     }
 
     static int[] allocateConserved(int total, List<Integer> weights) {

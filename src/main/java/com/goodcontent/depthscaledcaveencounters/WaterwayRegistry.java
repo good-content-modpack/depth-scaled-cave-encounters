@@ -35,14 +35,14 @@ public final class WaterwayRegistry extends SimpleJsonResourceReloadListener {
     Definition overworld() { return overworld; }
 
     static Definition parse(JsonObject root) {
-        int minimum = root.get("minimum_seconds").getAsInt();
-        int maximum = root.get("maximum_seconds").getAsInt();
+        int minimum = EcologyDefinition.integer(root, "minimum_seconds");
+        int maximum = EcologyDefinition.integer(root, "maximum_seconds");
         if (minimum < 60 || maximum > 1800 || maximum < minimum) throw new IllegalArgumentException("Invalid waterway cadence");
         List<Entry> roster = new ArrayList<>();
         for (JsonElement element : root.getAsJsonArray("roster")) {
             JsonObject row = element.getAsJsonObject();
             Entry entry = new Entry(new ResourceLocation(row.get("entity").getAsString()),
-                    row.get("weight").getAsInt(), row.get("count").getAsInt());
+                    EcologyDefinition.integer(row, "weight"), EcologyDefinition.integer(row, "count"));
             if (entry.weight() < 1 || entry.weight() > 100 || entry.count() < 1 || entry.count() > 4)
                 throw new IllegalArgumentException("Invalid waterway roster entry " + entry.entity());
             roster.add(entry);

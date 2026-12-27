@@ -36,7 +36,8 @@ final class RootReplacementBody {
     }
     private static ServerPlayer spatialTarget(ServerLevel level, List<ServerPlayer> players, ServerPlayer expectedTarget, Mob mob) {
         BlockPos position = mob.blockPosition();
-        if (!level.hasChunkAt(position) || !SpawnLocator.isFloor(level, position)) return null;
+        if (mob.level() != level || expectedTarget == null || expectedTarget.level() != level || !level.hasChunkAt(position)
+                || !SpawnLocator.isFloor(level, position)) return null;
         int light = Math.max(level.getBrightness(LightLayer.BLOCK, position), level.getBrightness(LightLayer.SKY, position));
         if (light > DirectorConfig.BLOCK_LIGHT_LIMIT.get() || level.canSeeSky(position) || SpawnLocator.visibleToAny(level, position, players)) return null;
         ServerPlayer nearest = players.stream().filter(ServerPlayer::isAlive)

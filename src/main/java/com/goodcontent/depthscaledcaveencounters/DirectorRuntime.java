@@ -122,6 +122,10 @@ final class DirectorRuntime {
             tag.putInt("Budget", e.profile.budgetPerPlayer()); tag.putInt("Active", e.profile.activeTargetPerPlayer()); tag.putInt("Interval", e.profile.packetIntervalTicks()); tag.putBoolean("Directions", e.profile.maximizeDirections());
             tag.putInt("Queued", e.queuedSpawns); tag.putInt("PacketSector", e.packetTelegraphSector);
             tag.putInt("PacketStateVersion", 1);
+            if (e.packetWarningScope != null && (e.queuedSpawns > 0 || e.packetTelegraphUntil >= 0L)) {
+                tag.putUUID("PacketRecipient", e.packetWarningScope.recipient());
+                tag.putString("PacketDimension", e.packetWarningScope.level().toString());
+            }
             tag.putLong("PacketTelegraphUntil", e.packetTelegraphUntil);
             tag.putBoolean("PacketContinuation", e.packetTelegraphContinuation);
             tag.putBoolean("HeavySpawned", e.heavySpawnedInPacket);
@@ -152,11 +156,17 @@ final class DirectorRuntime {
             CompoundTag t = list.getCompound(i); List<UUID> people = new ArrayList<>();
             ListTag p = t.getList("Participants", Tag.TAG_COMPOUND); for (int j = 0; j < p.size(); j++) if (p.getCompound(j).hasUUID("Id")) people.add(p.getCompound(j).getUUID("Id"));
             if (people.isEmpty() || !t.hasUUID("Id")) continue;
+            people = people.stream().distinct().toList();
+            var phase = EncounterPersistencePolicy.parsePhase(t.getString("Phase"));
+            var suspended = EncounterPersistencePolicy.parsePhase(t.getString("SuspendedPhase"));
+            if (!EncounterPersistencePolicy.restoresLivePhase(phase, suspended)) continue;
+            if (EncounterEcology.missingSavedFixedDefinition(t, EcologyRegistry.INSTANCE.definitions())) continue;
             DirectorPolicy.Profile profile = new DirectorPolicy.Profile(t.getInt("Warning"), t.getInt("Surge"), t.getInt("Recovery"), t.getInt("Budget"), t.getInt("Active"), t.getInt("Interval"), t.getBoolean("Directions"));
             EncounterEcology blend = EncounterEcology.restore(t, GeologicalRegistry.INSTANCE.definitions(),
                     EcologyRegistry.INSTANCE.definitions());
             Encounter e = new Encounter(t.getUUID("Id"), t.hasUUID("Family") ? t.getUUID("Family") : t.getUUID("Id"), people, blend, t.getDouble("Depth"), profile, t.getLong("PhaseUntil"), t.getInt("Remaining"), t.getInt("Spent"));
-            try { e.phase = DirectorPolicy.Phase.valueOf(t.getString("Phase")); } catch (IllegalArgumentException ignored) { continue; }
+            e.phase = phase;
+            if (phase == DirectorPolicy.Phase.SUSPENDED) e.suspendedPhase = suspended;
             if (t.contains("Boss")) {
                 e.boss = ResourceLocation.tryParse(t.getString("Boss"));
                 if (e.boss == null || BossPolicy.warning(e.boss) == null) {
@@ -166,7 +176,7 @@ final class DirectorRuntime {
                 }
             }
             e.lastSpawnHabitat = t.contains("LastSpawnHabitat") ? t.getString("LastSpawnHabitat") : "legacy";
-            e.lastPacketAt = t.getLong("LastPacket"); e.nextSector = t.getInt("NextSector"); e.suspendedTicks = t.getLong("SuspendedTicks"); e.suspensionReason = t.getString("Suspension"); e.lastFailure = t.getString("Failure");
+            e.lastPacketAt = t.getLong("LastPacket"); e.nextSector = t.getInt("NextSector"); e.suspendedTicks = Math.max(0L, t.getLong("SuspendedTicks")); e.suspensionReason = t.getString("Suspension"); e.lastFailure = t.getString("Failure");
             CompoundTag counts = t.getCompound("Counts"); for (String key : counts.getAllKeys()) try { e.encounterCounts.put(new ResourceLocation(key), counts.getInt(key)); } catch (RuntimeException ignored) { }
             CompoundTag packetCounts = t.getCompound("PacketCounts");
             Map<ResourceLocation, Integer> restoredPacketCounts = new HashMap<>();
@@ -186,11 +196,13 @@ final class DirectorRuntime {
                     && t.contains("HasPacketPosition", Tag.TAG_BYTE)
                     && t.contains("PacketCounts", Tag.TAG_COMPOUND)
                     && (!t.getBoolean("HasPacketPosition") || hasPacketCoordinates);
+            int queueLimit = DirectorPolicy.packetSize(0, DirectorPolicy.scaleForPlayers(profile, people.size(),
+                    DirectorConfig.GLOBAL_DIRECTOR_CAP.get()).activeTarget(), people.size());
             EncounterPersistencePolicy.PacketState packet = EncounterPersistencePolicy.restorePacket(
                     packetStateComplete ? t.getInt("PacketStateVersion") : 0,
                     t.getLong("PacketTelegraphUntil"), packetPosition,
                     t.getInt("PacketSector"),
-                    t.getBoolean("PacketContinuation"), t.getInt("Queued"), t.getBoolean("HeavySpawned"),
+                    t.getBoolean("PacketContinuation"), t.getInt("Queued"), queueLimit, t.getBoolean("HeavySpawned"),
                     restoredPacketCounts, t.contains("PacketCounts", Tag.TAG_COMPOUND), e.encounterCounts);
             e.packetTelegraphUntil = packet.telegraphUntil();
             e.packetTelegraphPosition = packet.position();
@@ -199,15 +211,34 @@ final class DirectorRuntime {
             e.queuedSpawns = packet.queued();
             e.heavySpawnedInPacket = packet.heavySpawned();
             e.packetCounts.putAll(packet.packetCounts());
-            try { e.suspendedPhase = DirectorPolicy.Phase.valueOf(t.getString("SuspendedPhase")); } catch (IllegalArgumentException ignored) { }
-            if (t.hasUUID("Target")) e.pursuitTarget = t.getUUID("Target"); encounters.put(e.id, e); e.participants.forEach(id -> participantEncounter.put(id, e.id));
+            if (e.packetTelegraphPosition != null && (e.queuedSpawns > 0 || e.packetTelegraphUntil >= 0L)) {
+                e.packetWarningScope = EncounterPersistencePolicy.warningScope(
+                        t.hasUUID("PacketRecipient") ? t.getUUID("PacketRecipient") : null,
+                        ResourceLocation.tryParse(t.getString("PacketDimension")));
+                if (e.packetWarningScope == null || !people.contains(e.packetWarningScope.recipient())) {
+                    invalidatePacketScope(e);
+                } else {
+                    // The recipient has a new client session. Reissue the entire lead before using saved work.
+                    e.packetNeedsFreshLead = true;
+                    if (e.queuedSpawns > 0) e.packetTelegraphContinuation = true;
+                }
+            }
+            if (t.hasUUID("Target") && e.participants.contains(t.getUUID("Target"))) e.pursuitTarget = t.getUUID("Target");
+            encounters.put(e.id, e);
+            e.participants.forEach(id -> participantEncounter.put(id, e.id));
         }
-        CompoundTag mobs = DirectorSavedData.get(server).encounters().getCompound("Mobs"); for (String key : mobs.getAllKeys()) try { UUID mob = UUID.fromString(key); directorMobs.add(mob); mobEncounter.put(mob, mobs.getUUID(key)); } catch (RuntimeException ignored) { }
+        CompoundTag mobs = DirectorSavedData.get(server).encounters().getCompound("Mobs");
+        for (String key : mobs.getAllKeys()) try {
+            UUID mob = UUID.fromString(key), owner = mobs.getUUID(key);
+            directorMobs.add(mob);
+            if (encounters.containsKey(owner)) mobEncounter.put(mob, owner);
+        } catch (RuntimeException ignored) { }
     }
 
     void registerMob(Mob mob) {
         if (CaveNativeRootBridge.provisional(mob)) return;
         if (SpawnLocator.isDirectorMob(mob)) {
+            if (mob.level() instanceof ServerLevel level && DirectorLineages.hasLoadedIncumbent(level.getServer(), mob)) return;
             directorMobs.add(mob.getUUID());
             DirectorLineages.observe(mob);
             UUID owner = DirectorLineages.encounterOf(mob);
@@ -217,6 +248,7 @@ final class DirectorRuntime {
     }
 
     void removeMob(UUID id) { directorMobs.remove(id); mobEncounter.remove(id); }
+    boolean tracksMob(UUID id) { return directorMobs.contains(id) || mobEncounter.containsKey(id); }
 
     int activeDirectorMobCount() { return directorMobs.size(); }
     boolean restored() { return restored; }
@@ -316,9 +348,19 @@ final class DirectorRuntime {
 
     void dimensionChanged(UUID player, ResourceLocation source, ResourceLocation destination) {
         fixedBreachAuthorized.dimensionChanged(player, source, destination);
+        revokeWarningsFor(player);
     }
 
-    void playerLoggedOut(UUID player) { fixedBreachAuthorized.loggedOut(player); }
+    void playerLoggedOut(UUID player) {
+        fixedBreachAuthorized.loggedOut(player);
+        revokeWarningsFor(player);
+    }
+
+    private void revokeWarningsFor(UUID player) {
+        Encounter encounter = encounters.get(participantEncounter.get(player));
+        if (encounter != null && encounter.packetWarningScope != null
+                && encounter.packetWarningScope.recipient().equals(player)) invalidatePacketScope(encounter);
+    }
 
     boolean isParticipant(ServerPlayer player) {
         return player != null && participantEncounter.containsKey(player.getUUID())
@@ -328,6 +370,7 @@ final class DirectorRuntime {
     void playerDied(MinecraftServer server, UUID player) {
         if (stopDebug(server, player)) return;
         DirectorSavedData.get(server).reset(player);
+        revokeWarningsFor(player);
         UUID encounterId = participantEncounter.remove(player);
         Encounter encounter = encounterId == null ? null : encounters.get(encounterId);
         if (encounter != null) {
@@ -610,6 +653,10 @@ final class DirectorRuntime {
         Iterator<Encounter> iterator = encounters.values().iterator();
         while (iterator.hasNext()) {
             Encounter encounter = iterator.next();
+            if (encounter.participants.isEmpty()) {
+                retire(server, encounter, iterator, now);
+                continue;
+            }
             if (encounter.debug != null && encounter.debug.paused()) continue;
             List<ServerPlayer> players = encounter.players(server);
             if (players.isEmpty()) {
@@ -619,6 +666,14 @@ final class DirectorRuntime {
             // An escalation is one indivisible warning and admission, never one per split party.
             if (encounter.boss == null && splitSeparatedEncounter(server, encounter, players, now, localityChildren)) {
                 iterator.remove();
+                continue;
+            }
+            if (encounter.phase == DirectorPolicy.Phase.SUSPENDED
+                    && encounter.suspendedPhase == DirectorPolicy.Phase.RECOVERY) {
+                finishResumption(encounter, now, "recovery_participant_online");
+                DirectorSavedData data = DirectorSavedData.get(server);
+                encounter.participants.forEach(player -> track(data, player).recoveryUntil(encounter.phaseUntil));
+                if (now >= encounter.phaseUntil) retire(server, encounter, iterator, now);
                 continue;
             }
             if (encounter.boss != null && encounter.phase != DirectorPolicy.Phase.RECOVERY
@@ -667,21 +722,37 @@ final class DirectorRuntime {
                     beginRecovery(server, encounter, now);
                     continue;
                 }
+                ServerPlayer routeTarget = underground.get(0);
+                List<ServerPlayer> localParty = groups(players.stream()
+                        .filter(encounter.boss == null ? this::eligible : this::eligibleBossTarget)
+                        .filter(player -> player.level() == routeTarget.level()).toList()).stream()
+                        .filter(group -> group.contains(routeTarget)).findFirst().orElse(underground);
                 DirectorPolicy.PopulationLimits limits = DirectorPolicy.scaleForPlayers(encounter.profile,
-                        underground.size(), DirectorConfig.GLOBAL_DIRECTOR_CAP.get());
+                        localParty.size(), DirectorConfig.GLOBAL_DIRECTOR_CAP.get());
                 int currentCap = limits.budget();
                 encounter.remainingBudget = Math.min(encounter.remainingBudget,
                         Math.max(0, currentCap - encounter.spentBudget));
                 int activeLimit = Math.max(1, limits.activeTarget());
-                int active = activeNear(server, underground);
+                int active = activeNear(server, localParty);
                 int interval = DirectorPolicy.packetInterval(encounter.profile.packetIntervalTicks(),
-                        healthRatio(underground), DISTRESS_HEALTH,
-                        averageInjuryRelief(underground, DirectorSavedData.get(server)));
+                        healthRatio(localParty), DISTRESS_HEALTH,
+                        averageInjuryRelief(localParty, DirectorSavedData.get(server)));
+                if (encounter.packetWarningScope != null && !warnedFor(encounter, routeTarget)) invalidatePacketScope(encounter);
+                if (encounter.packetNeedsFreshLead) {
+                    encounter.packetNeedsFreshLead = false;
+                    encounter.packetTelegraphUntil = EncounterPersistencePolicy.deadlineAfter(now, DirectorPolicy.PACKET_TELEGRAPH_TICKS);
+                    playEcologySound(routeTarget.serverLevel(), encounter.packetTelegraphPosition, encounter);
+                }
                 if (encounter.packetTelegraphUntil >= 0L) {
-                    playPacketTelegraph(underground.get(0).serverLevel(), underground, encounter, now);
-                    if (DirectorPolicy.packetTelegraphComplete(now, encounter.packetTelegraphUntil)) {
+                    playPacketTelegraph(routeTarget.serverLevel(), underground, encounter, now);
+                    if (encounter.packetTelegraphUntil >= 0L && warnedFor(encounter, routeTarget)
+                            && DirectorPolicy.packetTelegraphComplete(now, encounter.packetTelegraphUntil)) {
+                        if (!encounter.packetNoticeSent) {
+                            invalidatePacketScope(encounter);
+                            continue;
+                        }
                         if (!encounter.packetTelegraphContinuation) {
-                            encounter.queuedSpawns = DirectorPolicy.packetSize(active, activeLimit, underground.size());
+                            encounter.queuedSpawns = DirectorPolicy.packetSize(active, activeLimit, localParty.size());
                             encounter.heavySpawnedInPacket = false;
                             encounter.packetCounts.clear();
                             encounter.lastPacketAt = now;
@@ -729,15 +800,17 @@ final class DirectorRuntime {
         List<List<UUID>> participants = localGroups.stream()
                 .map(group -> group.stream().map(ServerPlayer::getUUID).sorted().toList()).toList();
         List<Integer> weights = participants.stream().map(List::size).toList();
-        int[] remaining = DirectorPolicy.allocateConserved(encounter.remainingBudget, weights);
-        int[] spent = DirectorPolicy.allocateConserved(encounter.spentBudget, weights);
+        var budget = DirectorPolicy.splitBudget(encounter.remainingBudget, encounter.spentBudget,
+                weights, encounter.profile.budgetPerPlayer());
         List<Map<ResourceLocation, Integer>> counts = SpeciesCounts.partition(encounter.encounterCounts, weights);
         for (int index = 0; index < participants.size(); index++) {
-            Encounter child = Encounter.split(encounter, participants.get(index), remaining[index], spent[index]);
+            Encounter child = Encounter.split(encounter, participants.get(index), budget.remaining()[index], budget.spent()[index]);
             child.encounterCounts.putAll(counts.get(index));
             children.add(child);
             child.participants.forEach(player -> participantEncounter.put(player, child.id));
         }
+        // Existing lineages retain their prepaid family account; unbound legacy mobs may not debit an arbitrary child.
+        DirectorPolicy.detachEncounterOwners(mobEncounter, Set.of(encounter.id));
         if (PlaytestDiagnostics.LOG.enabled("director")) PlaytestDiagnostics.LOG.debug("director", "director.split", com.goodcontent.depthscaledcaveencounters.diagnostics.PlaytestLog.Context.server("", now),
                 "split", "locality_separated", () -> com.goodcontent.depthscaledcaveencounters.diagnostics.PlaytestLog.fields(
                     "encounter", encounter.id, "family", encounter.family, "children", participants.size(),
@@ -753,7 +826,9 @@ final class DirectorRuntime {
             List<ServerPlayer> players = family.stream().flatMap(encounter -> encounter.players(server).stream()).toList();
             int participantCount = family.stream().mapToInt(encounter -> encounter.participants.size()).sum();
             if (players.size() != participantCount || groups(players).size() != 1) continue;
-            Encounter merged = Encounter.merge(family);
+            Encounter merged = Encounter.merge(family, now);
+            DirectorPolicy.detachEncounterOwners(mobEncounter, family.stream().map(encounter -> encounter.id)
+                    .collect(java.util.stream.Collectors.toSet()));
             family.forEach(encounter -> encounters.remove(encounter.id));
             encounters.put(merged.id, merged);
             merged.participants.forEach(player -> participantEncounter.put(player, merged.id));
@@ -780,6 +855,10 @@ final class DirectorRuntime {
             List<ServerPlayer> players = encounter.pursuitPlayers(server,
                     encounter.boss == null ? this::eligible : this::eligibleBossTarget);
             if (players.isEmpty() || encounter.queuedSpawns <= 0 || encounter.packetTelegraphUntil >= 0L) continue;
+            if (!warnedFor(encounter, players.get(0)) || encounter.packetNeedsFreshLead) {
+                invalidatePacketScope(encounter);
+                continue;
+            }
             if (encounter.boss != null && activeNear(server, players) != 0) continue;
             if (encounter.boss == null && bossNear(server, players)) {
                 beginRecovery(server, encounter, now);
@@ -791,8 +870,11 @@ final class DirectorRuntime {
                 encounter.queuedSpawns = 0;
                 continue;
             }
+            ServerPlayer routeTarget = players.get(0);
+            ServerLevel level = routeTarget.serverLevel();
+            var scope = encounter.packetWarningScope;
             SpawnLocator.SpawnResult result = DirectorLineages.ownedBy(encounter.id, encounter.family, () ->
-                    SpawnLocator.spawnAt(players.get(0).serverLevel(), players,
+                    SpawnLocator.spawnAt(level, players,
                             encounter.blend == null ? null : encounter.blend.fallback(), encounter.depth, random, warnedApproach,
                             !encounter.heavySpawnedInPacket && !DirectorLineages.hasHeavy(server, encounter.family),
                             encounter.remainingBudget, entry -> BossPolicy.accepts(encounter.boss, entry)
@@ -800,8 +882,10 @@ final class DirectorRuntime {
                                     selectedQuota(encounter.packetCounts, entry.entity()))
                                     && entry.allowsEncounterCount(
                                     selectedQuota(encounter.encounterCounts, entry.entity()),
-                                    encounter.participants.size())));
-            encounter.queuedSpawns--;
+                                    encounter.participants.size()), DirectorLineages.rootAuthority(),
+                            position -> encounter.packetWarningScope == scope && warnedFor(encounter, routeTarget)
+                                    && eligibleCorridor(level, encounter, routeTarget, position)));
+            encounter.queuedSpawns = Math.max(0, encounter.queuedSpawns - 1);
             if (!result.spawned()) {
                 // The warned corridor did not admit this selected mob. Cancel before direction changes.
                 encounter.lastFailure = "warned_approach_rejected";
@@ -872,11 +956,14 @@ final class DirectorRuntime {
                                          boolean continuation) {
         cancelPacketTelegraph(encounter);
         int sector = encounter.profile.maximizeDirections() ? encounter.nextSector & 7 : -1;
-        return SpawnLocator.approach(level, players, random, sector).map(position -> {
+        ServerPlayer routeTarget = players.get(0);
+        return SpawnLocator.approach(level, players, random, sector,
+                position -> eligibleCorridor(level, encounter, routeTarget, position)).map(position -> {
             encounter.packetTelegraphPosition = position;
             encounter.packetTelegraphSector = sector;
             encounter.packetTelegraphContinuation = continuation;
-            encounter.packetTelegraphUntil = now + DirectorPolicy.PACKET_TELEGRAPH_TICKS;
+            encounter.packetWarningScope = EncounterPersistencePolicy.warningScope(players.get(0).getUUID(), level.dimension().location());
+            encounter.packetTelegraphUntil = EncounterPersistencePolicy.deadlineAfter(now, DirectorPolicy.PACKET_TELEGRAPH_TICKS);
             playEcologySound(level, position, encounter);
             playPacketTelegraph(level, players, encounter, now);
             return true;
@@ -895,8 +982,14 @@ final class DirectorRuntime {
                     Blocks.STONE.defaultBlockState());
             for (ServerPlayer player : players) {
                 if(level.sendParticles(player, debris, true, player.getX(), player.getY() + 2.2,
-                        player.getZ(), 3, 1.4, 0.25, 1.4, 0.02))
+                        player.getZ(), 3, 1.4, 0.25, 1.4, 0.02)) {
+                    if (!encounter.packetNoticeSent) {
+                        encounter.packetNoticeSent = true;
+                        encounter.packetTelegraphUntil = Math.max(encounter.packetTelegraphUntil,
+                                EncounterPersistencePolicy.deadlineAfter(now, DirectorPolicy.PACKET_TELEGRAPH_TICKS));
+                    }
                     WarningAdmission.publish(player, encounter.id, approach);
+                }
             }
         }
     }
@@ -911,11 +1004,35 @@ final class DirectorRuntime {
                 0.9F, 0.75F + random.nextFloat() * 0.15F);
     }
 
+    private boolean eligibleCorridor(ServerLevel level, Encounter encounter, ServerPlayer routeTarget, BlockPos position) {
+        if (routeTarget.serverLevel() != level || level.getServer().getPlayerList().getPlayer(routeTarget.getUUID()) != routeTarget
+                || !(encounter.boss == null ? eligible(routeTarget) : eligibleBossTarget(routeTarget))) return false;
+        List<ServerPlayer> observers = encounter.players(level.getServer()).stream()
+                .filter(player -> player.serverLevel() == level && eligible(player)).toList();
+        return DirectorPolicy.packetRange(position, routeTarget.position(), observers.stream().map(ServerPlayer::position).toList(),
+                DirectorConfig.SPAWN_MINIMUM_RADIUS.get(), DirectorConfig.SPAWN_MAXIMUM_RADIUS.get())
+                && !SpawnLocator.visibleToAny(level, position, observers);
+    }
+
     private static void cancelPacketTelegraph(Encounter encounter) {
         encounter.packetTelegraphUntil = -1L;
         encounter.packetTelegraphPosition = null;
         encounter.packetTelegraphSector = -1;
         encounter.packetTelegraphContinuation = false;
+        encounter.packetWarningScope = null;
+        encounter.packetNeedsFreshLead = false;
+        encounter.packetNoticeSent = false;
+    }
+
+    private static boolean warnedFor(Encounter encounter, ServerPlayer target) {
+        return encounter.packetWarningScope != null && encounter.packetWarningScope.matches(
+                target.getUUID(), target.serverLevel().dimension().location());
+    }
+
+    private static void invalidatePacketScope(Encounter encounter) {
+        encounter.queuedSpawns = 0;
+        encounter.lastPacketAt = -1L;
+        cancelPacketTelegraph(encounter);
     }
 
     private static void completePacketTelegraph(Encounter encounter) {
@@ -932,6 +1049,10 @@ final class DirectorRuntime {
         encounter.suspendedPhase = encounter.phase;
         encounter.suspendedTicks = Math.max(0L, encounter.phaseUntil - now);
         encounter.phase = DirectorPolicy.Phase.SUSPENDED;
+        if ("route_unavailable".equals(reason) || "warned_approach_unavailable".equals(reason)) {
+            encounter.lastApproachTarget = encounter.pursuitTarget;
+            encounter.nextApproachProbe = EncounterPersistencePolicy.nextApproachProbe(now);
+        }
         if (PlaytestDiagnostics.LOG.enabled("director"))
             com.goodcontent.depthscaledcaveencounters.diagnostics.FeatureTelemetry.suspended(PlaytestDiagnostics.LOG,
                     com.goodcontent.depthscaledcaveencounters.diagnostics.PlaytestLog.Context.server("", now), encounter.id, encounter.family, reason);
@@ -948,19 +1069,32 @@ final class DirectorRuntime {
             encounter.lastFailure = encounter.suspensionReason;
             return false;
         }
-        if (!SpawnLocator.hasApproach(pursuit.get(0).serverLevel(), pursuit, random)) {
+        var routeTarget = pursuit.get(0);
+        var routeLevel = routeTarget.serverLevel().dimension();
+        boolean targetChanged = !routeTarget.getUUID().equals(encounter.lastApproachTarget)
+                || encounter.lastApproachLevel != null && encounter.lastApproachLevel != routeLevel;
+        if (!EncounterPersistencePolicy.shouldProbeApproach(now, encounter.nextApproachProbe, targetChanged)) return false;
+        encounter.lastApproachTarget = routeTarget.getUUID();
+        encounter.lastApproachLevel = routeLevel;
+        encounter.nextApproachProbe = EncounterPersistencePolicy.nextApproachProbe(now);
+        if (!SpawnLocator.hasApproach(routeTarget.serverLevel(), pursuit, random)) {
             if (!"route_unavailable".equals(encounter.suspensionReason))
                 outcome(encounter, now, "director.suspension_reason", "changed", "route_unavailable");
             encounter.suspensionReason = "route_unavailable";
             encounter.lastFailure = encounter.suspensionReason;
             return false;
         }
-        encounter.phase = encounter.suspendedPhase;
-        encounter.phaseUntil = now + encounter.suspendedTicks;
-        encounter.suspendedTicks = 0L;
-        encounter.suspensionReason = "none";
-        outcome(encounter, now, "director.phase", "resumed", "pursuit_available");
+        finishResumption(encounter, now, "pursuit_available");
         return true;
+    }
+
+    private static void finishResumption(Encounter encounter, long now, String reason) {
+        encounter.phase = encounter.suspendedPhase;
+        encounter.phaseUntil = EncounterPersistencePolicy.deadlineAfter(now, encounter.suspendedTicks);
+        encounter.suspendedTicks = 0L;
+        encounter.nextApproachProbe = 0L;
+        encounter.suspensionReason = "none";
+        outcome(encounter, now, "director.phase", "resumed", reason);
     }
 
     private void beginRecovery(MinecraftServer server, Encounter encounter, long now) {
@@ -1156,9 +1290,15 @@ final class DirectorRuntime {
         private BlockPos packetTelegraphPosition;
         private int packetTelegraphSector = -1;
         private boolean packetTelegraphContinuation;
+        private EncounterPersistencePolicy.WarningScope packetWarningScope;
+        private boolean packetNeedsFreshLead;
+        private boolean packetNoticeSent;
         private long localitySeparatedSince = -1L;
         private DirectorPolicy.Phase suspendedPhase = DirectorPolicy.Phase.WARNING;
         private long suspendedTicks;
+        private long nextApproachProbe;
+        private UUID lastApproachTarget;
+        private net.minecraft.resources.ResourceKey<Level> lastApproachLevel;
         private String suspensionReason = "none";
         private String lastFailure = "none";
         private final Map<ResourceLocation, Integer> packetCounts = new HashMap<>();
@@ -1208,29 +1348,25 @@ final class DirectorRuntime {
             return child;
         }
 
-        private static Encounter merge(List<Encounter> family) {
+        private static Encounter merge(List<Encounter> family, long now) {
             Encounter template = family.get(0);
             List<UUID> participants = family.stream().flatMap(encounter -> encounter.participants.stream()).sorted().toList();
             int remaining = family.stream().mapToInt(encounter -> encounter.remainingBudget).sum();
             int spent = family.stream().mapToInt(encounter -> encounter.spentBudget).sum();
-            DirectorPolicy.Phase phase = family.stream().map(encounter -> encounter.phase)
-                    .max(Comparator.comparingInt(Encounter::phaseProgress)).orElse(DirectorPolicy.Phase.WARNING);
-            long phaseUntil = family.stream().filter(encounter -> encounter.phase == phase)
-                    .mapToLong(encounter -> encounter.phaseUntil).max().orElse(template.phaseUntil);
+            var lifecycle = EncounterPersistencePolicy.mergeLifecycle(family.stream()
+                    .map(encounter -> new EncounterPersistencePolicy.Lifecycle(encounter.phase, encounter.phaseUntil,
+                            encounter.suspendedPhase, encounter.suspendedTicks, encounter.suspensionReason)).toList(), now);
             double depth = family.stream().mapToDouble(encounter -> encounter.depth * encounter.participants.size()).sum()
                     / Math.max(1, participants.size());
             Encounter merged = new Encounter(UUID.randomUUID(), template.family, participants, template.blend, depth,
-                    template.profile, phaseUntil, remaining, spent);
-            merged.phase = phase;
+                    template.profile, lifecycle.deadline(), remaining, spent);
+            merged.phase = lifecycle.phase();
             merged.lastPacketAt = family.stream().mapToLong(encounter -> encounter.lastPacketAt).max().orElse(-1L);
             merged.nextSector = family.stream().mapToInt(encounter -> encounter.nextSector).min().orElse(0);
             merged.heavySpawnedInPacket = family.stream().anyMatch(encounter -> encounter.heavySpawnedInPacket);
-            merged.suspendedPhase = family.stream().map(encounter -> encounter.suspendedPhase)
-                    .max(Comparator.comparingInt(Encounter::phaseProgress)).orElse(DirectorPolicy.Phase.WARNING);
-            merged.suspendedTicks = family.stream().mapToLong(encounter -> encounter.suspendedTicks).max().orElse(0L);
-            merged.suspensionReason = family.stream().filter(encounter -> encounter.phase == DirectorPolicy.Phase.SUSPENDED)
-                    .map(encounter -> encounter.suspensionReason).filter(reason -> !"none".equals(reason))
-                    .findFirst().orElse("none");
+            merged.suspendedPhase = lifecycle.suspended();
+            merged.suspendedTicks = lifecycle.remaining();
+            merged.suspensionReason = lifecycle.reason();
             merged.lastFailure = family.stream().map(encounter -> encounter.lastFailure)
                     .filter(reason -> !"none".equals(reason)).findFirst().orElse("none");
             merged.pursuitTarget = family.stream().map(encounter -> encounter.pursuitTarget)
@@ -1241,16 +1377,6 @@ final class DirectorRuntime {
             });
             merged.lastSpawnHabitat = template.lastSpawnHabitat;
             return merged;
-        }
-
-        private static int phaseProgress(DirectorPolicy.Phase phase) {
-            return switch (phase) {
-                case WARNING -> 0;
-                case SURGE -> 1;
-                case RECOVERY -> 2;
-                case SUSPENDED -> 3;
-                case RETIRED -> 4;
-            };
         }
 
         private List<ServerPlayer> players(MinecraftServer server) {

@@ -42,10 +42,14 @@ public final class DirectorLineages extends SavedData {
     @SubscribeEvent public static void finishRemovals(net.minecraftforge.event.TickEvent.ServerTickEvent event) {
         if (event.phase != net.minecraftforge.event.TickEvent.Phase.END) return;
         DirectorLineages data = get(event.getServer());
-        data.finishing.forEach((id, family) -> {
-            if (!family.pending && family.members.isEmpty()) data.lineages.remove(id, family);
+        data.retireFinished();
+    }
+
+    private void retireFinished() {
+        finishing.forEach((id, family) -> {
+            if (!family.pending && family.members.isEmpty() && lineages.remove(id, family)) setDirty();
         });
-        data.finishing.clear();
+        finishing.clear();
     }
     private int pendingRoots;
     private int pendingChildren;
@@ -86,10 +90,13 @@ public final class DirectorLineages extends SavedData {
         ServerLevel level = (ServerLevel) root.level();
         DirectorLineages data = get(level.getServer());
         Owner owner = OWNER.get();
+        if (data.identityInUse(root.getUUID()) || DirectorRuntime.INSTANCE.tracksMob(root.getUUID())
+                || hasLoadedIncumbent(level.getServer(), root)) return null;
         DirectorRuntime.RootCharge charge = authority.reserve(baseCost + policy.credits());
         if (charge == null) return null;
         Family lineage = data.beginFamily(root.getUUID(), owner == null ? NONE : owner.encounter(),
                 owner == null ? root.getUUID() : owner.family(), policy, role.exclusive());
+        if (lineage == null) { charge.close(); return null; }
         lineage.debug = DirectorRuntime.INSTANCE.debugEncounter(lineage.encounter);
         mark(root, lineage);
         data.setDirty();
@@ -98,12 +105,41 @@ public final class DirectorLineages extends SavedData {
 
     /** Pure membership initialization; the charge is already held by beginRoot. No new authority. */
     Family beginFamily(UUID root, UUID encounter, UUID encounterFamily, GeologicalDefinition.Offspring policy, boolean heavy) {
+        if (identityInUse(root)) return null;
         Family lineage = new Family(root, encounter, encounterFamily, policy, policy.credits());
         lineage.members.add(root);
         if (heavy) lineage.heavies.add(root);
-        lineages.put(lineage.id, lineage);
+        if (lineages.putIfAbsent(lineage.id, lineage) != null) return null;
         pendingRoots++;
         return lineage;
+    }
+
+    private boolean identityInUse(UUID id) {
+        return lineages.containsKey(id) || lineages.values().stream().anyMatch(family -> family.members.contains(id));
+    }
+
+    /** A missing entity tag is recoverable only when the saved membership is unambiguous. */
+    Family savedMember(UUID id) {
+        Family match = null;
+        for (Family family : lineages.values()) {
+            if (!family.members.contains(id)) continue;
+            if (match != null) return null;
+            match = family;
+        }
+        return match;
+    }
+
+    static boolean hasLoadedIncumbent(MinecraftServer server, Entity candidate) {
+        for (ServerLevel level : server.getAllLevels()) {
+            Entity loaded = level.getEntity(candidate.getUUID());
+            if (loaded != null && loaded != candidate) return true;
+        }
+        return false;
+    }
+
+    private static boolean bearsFamilyTag(Entity entity, Family family) {
+        return entity instanceof Mob mob && SpawnLocator.isDirectorMob(mob)
+                && entity.getPersistentData().hasUUID(LINEAGE) && entity.getPersistentData().getUUID(LINEAGE).equals(family.id);
     }
 
     static void observe(Mob mob) {
@@ -188,7 +224,7 @@ public final class DirectorLineages extends SavedData {
         DirectorLineages data = get(level.getServer());
         Family family = data.find(parent);
         if (family == null) family = data.adoptLegacy(parent);
-        if (family.rollingBack) { event.setCanceled(true); return; }
+        if (family == null || family.rollingBack) { event.setCanceled(true); return; }
         ResourceLocation childType = ForgeRegistries.ENTITY_TYPES.getKey(event.child().getType());
         int maximum = family.policy.children().getOrDefault(childType, 0);
         if (maximum == 0 || event.child().getType().is(SpawnLocator.DENIED)) {
@@ -198,7 +234,8 @@ public final class DirectorLineages extends SavedData {
             event.setCanceled(true);
             return;
         }
-        if (data.lineages.values().stream().anyMatch(f -> f.members.contains(event.child().getUUID()))) {
+        if (data.identityInUse(event.child().getUUID()) || DirectorRuntime.INSTANCE.tracksMob(event.child().getUUID())
+                || hasLoadedIncumbent(level.getServer(), event.child())) {
             event.setCanceled(true);
             return;
         }
@@ -224,14 +261,13 @@ public final class DirectorLineages extends SavedData {
                 admitted.members.add(child.getUUID());
                 if (BossPolicy.TRUE_FORM.equals(childType)) admitted.heavies.add(child.getUUID());
                 DirectorRuntime.INSTANCE.descendantAdded(child, admitted.encounter);
-                SpawnLocator.restoreDirectorMob(child);
                 data.lastFailure = "none";
             } else {
                 admitted.credits.rollback(childType);
                 admitted.members.remove(child.getUUID());
                 admitted.dead.remove(child.getUUID());
                 admitted.heavies.remove(child.getUUID());
-                DirectorRuntime.INSTANCE.removeMob(child.getUUID());
+                if (!hasLoadedIncumbent(level.getServer(), child)) DirectorRuntime.INSTANCE.removeMob(child.getUUID());
                 child.getPersistentData().getAllKeys().stream().filter(k -> !previous.contains(k)).toList()
                         .forEach(child.getPersistentData()::remove);
                 child.getPersistentData().merge(previous);
@@ -244,6 +280,18 @@ public final class DirectorLineages extends SavedData {
     private Family adoptLegacy(Mob mob) {
         Family existing = find(mob);
         if (existing != null) return existing;
+        UUID id = mob.getUUID();
+        if (hasLoadedIncumbent(((ServerLevel) mob.level()).getServer(), mob)) return null;
+        Family retained = savedMember(id);
+        if (retained != null) {
+            mark(mob, retained);
+            return retained;
+        }
+        // A retired root UUID or an ambiguous member must never replace a paid account.
+        if (identityInUse(id)) {
+            lastFailure = "legacy_identity_conflict:" + id;
+            return null;
+        }
         ResourceLocation type = ForgeRegistries.ENTITY_TYPES.getKey(mob.getType());
         GeologicalDefinition.Offspring policy = policy(mob);
         DirectorRuntime.LegacyOwner owner = DirectorRuntime.INSTANCE.reserveLegacy(mob, policy.credits());
@@ -316,6 +364,10 @@ public final class DirectorLineages extends SavedData {
                 UUID heavy = ((CompoundTag) m).getUUID("Id");
                 if (family.members.contains(heavy)) family.heavies.add(heavy);
             }
+            if (family.members.isEmpty()) {
+                data.setDirty();
+                continue;
+            }
             if (data.lineages.putIfAbsent(family.id, family) != null) throw new IllegalArgumentException("Duplicate lineage id");
         }
         return data;
@@ -325,7 +377,7 @@ public final class DirectorLineages extends SavedData {
         root.putInt("Version", 1);
         ListTag list = new ListTag();
         lineages.values().forEach(f -> {
-            if (f.pending || f.debug) return; // Neither in-flight admissions nor debug runs survive restart.
+            if (f.pending || f.debug || f.members.isEmpty()) return; // Neither in-flight admissions nor debug runs survive restart.
             CompoundTag t = new CompoundTag();
             t.putUUID("Id", f.id); t.putUUID("Encounter", f.encounter); t.putUUID("EncounterFamily", f.encounterFamily);
             t.putInt("Envelope", f.policy.credits()); t.putInt("MaximumSlimeSize", f.policy.maximumSlimeSize());
@@ -416,6 +468,8 @@ public final class DirectorLineages extends SavedData {
             event.onCompletion(inserted -> replacement.complete(child, inserted));
             if (event.isCanceled()) return true; // Never undo an earlier veto or modify its candidate.
             if (child.level() != root.level() || !child.isAlive() || child.isRemoved() || child.isSpawnCancelled()
+                    || data.identityInUse(child.getUUID()) || DirectorRuntime.INSTANCE.tracksMob(child.getUUID())
+                    || hasLoadedIncumbent(((ServerLevel) root.level()).getServer(), child)
                     || child.getType().is(SpawnLocator.DENIED) || !authority.stillValid()
                     || !DirectorRuntime.INSTANCE.reservedRootSlotStillFits(((ServerLevel) root.level()).getServer())) {
                 event.setCanceled(true); return true;
@@ -461,11 +515,13 @@ public final class DirectorLineages extends SavedData {
             List<Entity> rollback = new ArrayList<>(); rollback.add(root);
             if (replacement.candidate() != null) rollback.add(replacement.candidate());
             if (nativeProduct != null && !rollback.contains(nativeProduct)) rollback.add(nativeProduct);
+            MinecraftServer server = ((ServerLevel) root.level()).getServer();
             for (UUID id : List.copyOf(family.members))
-                for (ServerLevel level : ((ServerLevel) root.level()).getServer().getAllLevels()) {
+                for (ServerLevel level : server.getAllLevels()) {
                     Entity child = level.getEntity(id);
-                    if (child != null && child != root && !rollback.contains(child)) rollback.add(child);
+                    if (child != null && bearsFamilyTag(child, family) && !rollback.contains(child)) rollback.add(child);
                 }
+            List<Entity> tracked = rollback.stream().filter(entity -> bearsFamilyTag(entity, family)).toList();
             RootRollback.removeAll(rollback, Entity::isRemoved, Entity::discard, failure -> {
                 // Never refund pressure while a broken native remover may have left live
                 // children. Keep the paid frozen account and surface a qualification failure.
@@ -488,8 +544,10 @@ public final class DirectorLineages extends SavedData {
                     }
                 }
             });
-            for (Entity entity : rollback) DirectorRuntime.INSTANCE.removeMob(entity.getUUID());
-            data.lineages.remove(family.id);
+            for (Entity entity : tracked) {
+                if (!hasLoadedIncumbent(server, entity)) DirectorRuntime.INSTANCE.removeMob(entity.getUUID());
+            }
+            data.lineages.remove(family.id, family);
             root.getPersistentData().remove(LINEAGE);
             if (family.debug) root.getPersistentData().remove(DirectorDebugRun.MOB_TAG);
             root.getPersistentData().remove(SpawnLocator.PROVENANCE_NBT);

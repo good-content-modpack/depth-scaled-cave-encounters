@@ -18,8 +18,9 @@ record EncounterEcology(Map<EcologyDefinition, Integer> votes, EcologyRegistry.B
 
     // A bounded, shallow-safe roster for unrecognized rock. Never use a timing profile as a spawn roster:
     // doing so would bypass the geological entry's position, gamerule and offspring checks.
+    private static final ResourceLocation GENERAL_ID = new ResourceLocation("depth_scaled_cave_encounters:unmapped");
     private static final EcologyDefinition GENERAL = new EcologyDefinition(
-            new ResourceLocation("depth_scaled_cave_encounters:unmapped"), 0,
+            GENERAL_ID, 0,
             DirectorPolicy.NATIVE_CADENCE_MIN, DirectorPolicy.NATIVE_CADENCE_MAX,
             DirectorPolicy.NATIVE_WARNING_MIN, DirectorPolicy.NATIVE_WARNING_MAX,
             DirectorPolicy.NATIVE_SURGE_SECONDS, DirectorPolicy.NATIVE_RECOVERY_SECONDS,
@@ -92,7 +93,10 @@ record EncounterEcology(Map<EcologyDefinition, Integer> votes, EcologyRegistry.B
     void save(CompoundTag tag) {
         if (fallback == UNMAPPED) {
             CompoundTag habitats = new CompoundTag();
-            votes.forEach((profile, count) -> habitats.putInt(profile.id().toString(), count));
+            votes.forEach((profile, count) -> {
+                if (profile != GENERAL) habitats.putInt(profile.id().toString(), count);
+            });
+            tag.putInt("GeologicalGeneralVotes", votes.getOrDefault(GENERAL, 0));
             tag.put("GeologicalVotes", habitats); // Empty means explicitly unmapped, not biome-native.
         } else {
             tag.putString("BlendPrimary", fallback.primary().id().toString());
@@ -101,14 +105,23 @@ record EncounterEcology(Map<EcologyDefinition, Integer> votes, EcologyRegistry.B
         }
     }
 
+    static boolean missingSavedFixedDefinition(CompoundTag tag, Map<ResourceLocation, EcologyDefinition> legacy) {
+        if (tag.contains("GeologicalVotes") || !tag.contains("BlendPrimary")) return false;
+        ResourceLocation first = ResourceLocation.tryParse(tag.getString("BlendPrimary"));
+        return first == null || !legacy.containsKey(first);
+    }
+
     static EncounterEcology restore(CompoundTag tag, Map<ResourceLocation, GeologicalDefinition> geology,
                                     Map<ResourceLocation, EcologyDefinition> legacy) {
         if (tag.contains("GeologicalVotes")) {
             CompoundTag habitats = tag.getCompound("GeologicalVotes");
             Map<EcologyDefinition, Integer> profiles = new LinkedHashMap<>();
+            boolean separateGeneral = tag.contains("GeologicalGeneralVotes", net.minecraft.nbt.Tag.TAG_INT);
+            int general = tag.getInt("GeologicalGeneralVotes");
+            if (general > 0 && general <= MAX_VOTES) profiles.put(GENERAL, general);
             for (String key : habitats.getAllKeys().stream().sorted().toList()) {
                 ResourceLocation id = ResourceLocation.tryParse(key);
-                GeologicalDefinition habitat = id == null ? null : geology.get(id);
+                GeologicalDefinition habitat = id == null || (!separateGeneral && GENERAL_ID.equals(id)) ? null : geology.get(id);
                 int count = habitats.getInt(key);
                 if (count > 0 && count <= MAX_VOTES) profiles.merge(habitat == null || habitat.encounter() == null
                         ? GENERAL : habitat.encounter(), count, Integer::sum);

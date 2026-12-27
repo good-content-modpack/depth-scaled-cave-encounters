@@ -18,6 +18,10 @@ class BossPolicyTest {
         var heavy = new EcologyDefinition.Entry(BossPolicy.bic("skeleton_thrasher"), EcologyDefinition.Role.HEAVY, .68, 1);
         assertFalse(BossPolicy.accepts(null, boss));
         assertTrue(BossPolicy.accepts(null, heavy));
+        assertFalse(BossPolicy.accepts(null, new EcologyDefinition.Entry(BossPolicy.LIFESTEALER,
+                EcologyDefinition.Role.HEAVY, .5, 1)));
+        assertFalse(BossPolicy.accepts(null, new EcologyDefinition.Entry(BossPolicy.TRUE_FORM,
+                EcologyDefinition.Role.HEAVY, .5, 1)));
         assertTrue(BossPolicy.accepts(BossPolicy.LIFESTEALER, boss));
         assertFalse(BossPolicy.accepts(BossPolicy.LIFESTEALER, heavy));
         assertFalse(BossPolicy.accepts(BossPolicy.bic("missioner"), boss));

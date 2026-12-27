@@ -7,6 +7,7 @@ import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.EntityType;
@@ -201,6 +202,7 @@ public final class DepthDirectorGameTests {
         helper.runAfterDelay(10, () -> {
             EcologyDefinition loaded = EcologyRegistry.INSTANCE.definitions().get(id("undead"));
             helper.assertTrue(loaded != null, "undead ecology must be loaded");
+            assertUnrelatedIncumbentSurvivesRootRollback(helper);
             EcologyDefinition zombieOnly = new EcologyDefinition(loaded.id(), loaded.noiseScale(),
                     loaded.cadenceMinimumSeconds(), loaded.cadenceMaximumSeconds(), loaded.warningMinimumSeconds(),
                     loaded.warningMaximumSeconds(), loaded.surgeSeconds(), loaded.recoverySeconds(),
@@ -258,6 +260,27 @@ public final class DepthDirectorGameTests {
             if (second.mob() != null) second.mob().discard();
             finish(helper, player);
         });
+    }
+
+    private static void assertUnrelatedIncumbentSurvivesRootRollback(GameTestHelper helper) {
+        ServerLevel level = helper.getLevel();
+        Mob attempted = zombie(helper), incumbent = zombie(helper);
+        attempted.setUUID(incumbent.getUUID());
+        var at = helper.absolutePos(SPAWN);
+        incumbent.moveTo(at.getX() + 0.5, at.getY(), at.getZ() + 0.5, 0, 0);
+        try {
+            var admission = DirectorLineages.beginRoot(attempted, EcologyDefinition.Role.COMMON, GeologicalDefinition.Offspring.NONE, 1);
+            helper.assertTrue(admission != null, "Test root must acquire the initial reservation");
+            try (admission) {
+                helper.assertTrue(level.addFreshEntity(incumbent), "Unrelated incumbent must join first");
+                helper.assertTrue(DirectorLineages.hasLoadedIncumbent(level.getServer(), attempted),
+                        "Late duplicate UUID must be detected before admitting the new root");
+            }
+            helper.assertTrue(!incumbent.isRemoved() && level.getEntity(incumbent.getUUID()) == incumbent,
+                    "Rolling back an uninserted root must not discard the unrelated UUID incumbent");
+        } finally {
+            if (!incumbent.isRemoved()) incumbent.discard();
+        }
     }
 
     @GameTest(templateNamespace = DepthDirectorMod.MOD_ID, template = TEMPLATE, timeoutTicks = 800)

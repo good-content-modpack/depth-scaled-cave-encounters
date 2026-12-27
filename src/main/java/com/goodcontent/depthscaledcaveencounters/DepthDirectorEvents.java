@@ -1,5 +1,6 @@
 package com.goodcontent.depthscaledcaveencounters;
 
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.MobSpawnType;
@@ -15,6 +16,7 @@ import net.minecraftforge.event.entity.living.LivingDeathEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.event.server.ServerStoppedEvent;
+import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 
 public final class DepthDirectorEvents {
@@ -41,7 +43,7 @@ public final class DepthDirectorEvents {
     @SubscribeEvent
     public static void naturalPlacement(MobSpawnEvent.SpawnPlacementCheck event) {
         if ((event.getSpawnType() == MobSpawnType.NATURAL || event.getSpawnType() == MobSpawnType.CHUNK_GENERATION)
-                && BornEncounters.exclusive(ForgeRegistries.ENTITY_TYPES.getKey(event.getEntityType())))
+                && BornEncounters.exclusive(ForgeRegistries.ENTITY_TYPES.getKey(event.getEntityType()), DirectorConfig.ENABLED.get()))
             event.setResult(Event.Result.DENY);
     }
 
@@ -64,9 +66,11 @@ public final class DepthDirectorEvents {
         }
     }
 
-    @SubscribeEvent
+    @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void livingDied(LivingDeathEvent event) {
-        if (event.getEntity() instanceof Mob mob) {
+        if (event.isCanceled() || !(event.getEntity().level() instanceof ServerLevel level)) return;
+        if (event.getEntity() instanceof Mob mob && SpawnLocator.isDirectorMob(mob)
+                && !DirectorLineages.hasLoadedIncumbent(level.getServer(), mob)) {
             DirectorLineages.died(mob);
             DirectorRuntime.INSTANCE.removeMob(mob.getUUID());
         }

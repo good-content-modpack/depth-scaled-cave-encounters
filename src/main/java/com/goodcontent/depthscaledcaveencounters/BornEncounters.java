@@ -24,8 +24,8 @@ public final class BornEncounters {
     static final String PENDING = "depth_scaled_cave_encounters:surface_punishments";
     private BornEncounters() {}
 
-    static boolean exclusive(ResourceLocation id) {
-        return id != null && (BossPolicy.isBoss(id) || KRAMPUS.equals(id) || HENCHMAN.equals(id));
+    static boolean exclusive(ResourceLocation id, boolean directorEnabled) {
+        return KRAMPUS.equals(id) || HENCHMAN.equals(id) || (directorEnabled && id != null && BossPolicy.isBoss(id));
     }
 
     public static boolean owned(Entity entity) {
@@ -50,15 +50,21 @@ public final class BornEncounters {
             return original.call(type, level, pos, reason);
         if (level.dimension() == Level.OVERWORLD && level.hasChunkAt(pos)
                 && player.getBlockY() >= DirectorRuntime.controlCeiling(level, player.blockPosition())
-                && pos.getY() >= DirectorRuntime.controlCeiling(level, pos))
-            return CausalMobSpawns.as(player, () -> original.call(type, level, pos, reason));
-        CompoundTag data = player.getPersistentData();
+                && pos.getY() >= DirectorRuntime.controlCeiling(level, pos)) {
+            Entity spawned = CausalMobSpawns.as(player, () -> original.call(type, level, pos, reason));
+            if (spawned != null && level.getEntity(spawned.getUUID()) == spawned) return spawned;
+        }
+        owePunishment(player.getPersistentData(), id);
+        return null;
+    }
+
+    static void owePunishment(CompoundTag data, ResourceLocation id) {
         CompoundTag saved = data.getCompound(Player.PERSISTED_NBT_TAG);
         CompoundTag pending = saved.getCompound(PENDING);
-        pending.putInt(id.toString(), pending.getInt(id.toString()) + 1);
+        int current = Math.max(0, pending.getInt(id.toString()));
+        pending.putInt(id.toString(), current == Integer.MAX_VALUE ? current : current + 1);
         saved.put(PENDING, pending);
         data.put(Player.PERSISTED_NBT_TAG, saved);
-        return null;
     }
 
     static void deliver(ServerPlayer player) {
@@ -67,9 +73,13 @@ public final class BornEncounters {
         CompoundTag saved = player.getPersistentData().getCompound(Player.PERSISTED_NBT_TAG);
         if (!saved.contains(PENDING) || player.getBlockY() < DirectorRuntime.controlCeiling(level, player.blockPosition())) return;
         CompoundTag pending = saved.getCompound(PENDING);
-        ResourceLocation id = pending.getInt(KRAMPUS.toString()) > 0 ? KRAMPUS : HENCHMAN;
-        EntityType<?> type = ForgeRegistries.ENTITY_TYPES.getValue(id);
-        if (type == null || pending.getInt(id.toString()) < 1) return;
+        ResourceLocation id = KRAMPUS;
+        EntityType<?> type = pending.getInt(id.toString()) > 0 ? ExactEntityTypes.resolve(id) : null;
+        if (type == null) {
+            id = HENCHMAN;
+            type = pending.getInt(id.toString()) > 0 ? ExactEntityTypes.resolve(id) : null;
+        }
+        if (type == null) return;
         for (int i = 0; i < 8; i++) {
             double angle = level.random.nextDouble() * Math.PI * 2;
             BlockPos column = player.blockPosition().offset((int) (Math.cos(angle) * 10), 0, (int) (Math.sin(angle) * 10));
@@ -78,7 +88,8 @@ public final class BornEncounters {
             if (Math.abs(pos.getY() - player.getBlockY()) > 5 || !level.getWorldBorder().isWithinBounds(pos)
                     || !level.getFluidState(pos.below()).isEmpty() || !level.getBlockState(pos.below()).isSolid()
                     || !level.noCollision(type.getDimensions().makeBoundingBox(Vec3.atBottomCenterOf(pos)))) continue;
-            Entity spawned = type.spawn(level, pos, MobSpawnType.MOB_SUMMONED);
+            EntityType<?> selected = type;
+            Entity spawned = CausalMobSpawns.as(player, () -> selected.spawn(level, pos, MobSpawnType.MOB_SUMMONED));
             if (spawned == null || level.getEntity(spawned.getUUID()) != spawned) return;
             int remaining = pending.getInt(id.toString()) - 1;
             if (remaining == 0) pending.remove(id.toString()); else pending.putInt(id.toString(), remaining);

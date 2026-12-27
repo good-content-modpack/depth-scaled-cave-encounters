@@ -24,12 +24,13 @@ record GeologicalDefinition(ResourceLocation id, TagKey<Block> rocks, double ord
         if (!Double.isFinite(ordinaryAdmission) || ordinaryAdmission < 0 || ordinaryAdmission > 1)
             throw new IllegalArgumentException("Invalid ordinary admission probability: " + id);
         if (director.isEmpty()) throw new IllegalArgumentException("Empty geological roster: " + id);
+        EcologyDefinition.requireSelectionWeightBound(id, director.stream().mapToLong(e -> e.roster().selectionWeight()).sum());
         if (ordinary.stream().anyMatch(e -> e.roster().role().exclusive()))
             throw new IllegalArgumentException("Heavy in ordinary roster: " + id);
     }
 
     static GeologicalDefinition parse(ResourceLocation id, JsonObject root) {
-        int schema = root.get("schema_version").getAsInt();
+        int schema = EcologyDefinition.integer(root, "schema_version");
         if (schema != 1 && schema != 2) throw new IllegalArgumentException("Unsupported geological schema");
         fields(root, java.util.Set.of("schema_version", "raw_rock_tag", "ordinary_admission", "ordinary", "director", "encounter"));
         if ((schema == 2) != root.has("encounter")) throw new IllegalArgumentException("Schema 2 requires encounter data: " + id);
@@ -49,24 +50,12 @@ record GeologicalDefinition(ResourceLocation id, TagKey<Block> rocks, double ord
             JsonObject range = profile.getAsJsonObject(key);
             if (range == null) throw new IllegalArgumentException("Missing " + key + " in " + id);
             fields(range, java.util.Set.of("minimum", "maximum"));
-            if (positive(range, "minimum") > positive(range, "maximum"))
-                throw new IllegalArgumentException("Reversed " + key + " in " + id);
         }
-        for (String key : List.of("surge_seconds", "recovery_seconds", "deep_budget_per_player",
-                "deep_active_target_per_player", "packet_interval_ticks")) positive(profile, key);
         if (!profile.has("maximize_directions") || !profile.getAsJsonPrimitive("maximize_directions").isBoolean())
             throw new IllegalArgumentException("Missing boolean maximize_directions in " + id);
         EcologyDefinition result = EcologyDefinition.parseProfile(id, profile, List.of());
         if (result.warningSounds().isEmpty()) throw new IllegalArgumentException("Missing warning sounds in " + id);
         return result;
-    }
-
-    private static int positive(JsonObject object, String key) {
-        var value = object.getAsJsonPrimitive(key);
-        if (value == null || !value.isNumber() || value.getAsDouble() != value.getAsInt()
-                || value.getAsInt() < 1 || value.getAsInt() > Integer.MAX_VALUE / 1000)
-            throw new IllegalArgumentException("Invalid encounter value: " + key);
-        return value.getAsInt();
     }
 
     private static List<Entry> entries(JsonObject root, String field) {
@@ -78,10 +67,8 @@ record GeologicalDefinition(ResourceLocation id, TagKey<Block> rocks, double ord
             EcologyDefinition.Entry entry = new EcologyDefinition.Entry(new ResourceLocation(e.get("entity").getAsString()),
                     EcologyDefinition.Role.valueOf(e.get("role").getAsString().toUpperCase(java.util.Locale.ROOT)),
                     e.has("minimum_depth") ? e.get("minimum_depth").getAsDouble() : 0,
-                    e.has("weight") ? e.get("weight").getAsInt() : 0,
-                    e.has("cost") ? e.get("cost").getAsInt() : 0,
-                    e.has("maximum_per_packet") ? e.get("maximum_per_packet").getAsInt() : 0,
-                    e.has("maximum_per_encounter") ? e.get("maximum_per_encounter").getAsInt() : 0);
+                    EcologyDefinition.optionalInt(e, "weight"), EcologyDefinition.optionalInt(e, "cost"),
+                    EcologyDefinition.optionalInt(e, "maximum_per_packet"), EcologyDefinition.optionalInt(e, "maximum_per_encounter"));
             Condition condition = e.has("condition") ? Condition.valueOf(e.get("condition").getAsString()
                     .toUpperCase(java.util.Locale.ROOT)) : Condition.NONE;
             String gamerule = e.has("spawn_gamerule") ? e.get("spawn_gamerule").getAsString() : "";
@@ -108,7 +95,7 @@ record GeologicalDefinition(ResourceLocation id, TagKey<Block> rocks, double ord
         }
         boolean sameLimits(Entry other) {
             return roster.role() == other.roster.role() && roster.minimumDepth() == other.roster.minimumDepth()
-                    && condition == other.condition && roster.cost() == other.roster.cost()
+                    && condition == other.condition && spawnGamerule.equals(other.spawnGamerule) && roster.cost() == other.roster.cost()
                     && roster.maximumPerPacket() == other.roster.maximumPerPacket()
                     && roster.maximumPerEncounter() == other.roster.maximumPerEncounter()
                     && offspring.equals(other.offspring);
@@ -142,9 +129,10 @@ record GeologicalDefinition(ResourceLocation id, TagKey<Block> rocks, double ord
             if (root == null) return NONE;
             fields(root, java.util.Set.of("credits", "maximum_slime_size", "children"));
             Map<ResourceLocation, Integer> children = new LinkedHashMap<>();
-            root.getAsJsonObject("children").entrySet().forEach(e -> children.put(new ResourceLocation(e.getKey()), e.getValue().getAsInt()));
-            return new Offspring(root.get("credits").getAsInt(),
-                    root.has("maximum_slime_size") ? root.get("maximum_slime_size").getAsInt() : 0, children);
+            root.getAsJsonObject("children").entrySet().forEach(e ->
+                    children.put(new ResourceLocation(e.getKey()), EcologyDefinition.integer(e.getValue(), "offspring limit " + e.getKey())));
+            return new Offspring(EcologyDefinition.integer(root, "credits"),
+                    EcologyDefinition.optionalInt(root, "maximum_slime_size"), children);
         }
     }
 
