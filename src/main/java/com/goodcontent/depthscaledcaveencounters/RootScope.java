@@ -6,10 +6,13 @@ import java.util.function.Supplier;
 final class RootScope<T> {
     private final ThreadLocal<T> active = new ThreadLocal<>();
     T current() { return active.get(); }
-    <R> R call(T value, Supplier<R> action) {
+    interface Binding extends AutoCloseable { @Override void close(); }
+    Binding bind(T value) {
         T previous = active.get();
         if (value == null) active.remove(); else active.set(value);
-        try { return action.get(); }
-        finally { if (previous == null) active.remove(); else active.set(previous); }
+        return () -> { if (previous == null) active.remove(); else active.set(previous); };
+    }
+    <R> R call(T value, Supplier<R> action) {
+        try (var ignored = bind(value)) { return action.get(); }
     }
 }
