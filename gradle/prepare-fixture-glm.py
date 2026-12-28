@@ -167,6 +167,13 @@ def project(scope, profile, root_index, inventory, root_override):
             'gameplay_effect_acceptance': False}
 
 
+def pin_path(pack_root, path):
+    # Retained native ecology coverage, not a shipping dependency.
+    if path == 'mods/enderman-overhaul.pw.toml':
+        return ROOT / 'src/worldGameTest/fixture-only' / path
+    return pack_root / path
+
+
 def prepare(bindings_path, pack_root, profile, output):
     require(output.name == profile and not output.exists() and not output.is_symlink(),
             'Refusing existing or misnamed fixture output; retain and choose fresh invocation')
@@ -185,7 +192,7 @@ def prepare(bindings_path, pack_root, profile, output):
         raw = read(actual_item['path'], inputs)
         require(sha(raw) == spec['sha256'], 'Original SDK archive differs: ' + spec['coordinate'])
         if spec['root_pin']:
-            pin = tomllib.loads(read(pack_root / spec['root_pin'], inputs).decode())
+            pin = tomllib.loads(read(pin_path(pack_root, spec['root_pin']), inputs).decode())
             require(pin['download']['hash-format'] == 'sha1' and hashlib.sha1(raw).hexdigest() == pin['download']['hash'],
                     'Root pin does not bind original SDK')
             if spec['coordinate'].startswith('curse.maven:'):
@@ -258,7 +265,7 @@ def verify(path, bindings_path, pack_root):
     expected_inputs = {str(p.resolve()) for p in (bindings_path, SCOPE, pack_root / 'kubejs' / INDEX,
                       *(ROOT / name for name in OWNING_SOURCES),
                       *(Path(item['path']) for item in current + bindings['supplemental']),
-                      *(pack_root / entry['root_pin'] for entry in spec['originals'] if entry['root_pin']))}
+                      *(pin_path(pack_root, entry['root_pin']) for entry in spec['originals'] if entry['root_pin']))}
     expected_absences = [str((pack_root / 'kubejs' / row['resource']).resolve()) for row in projection['rows']]
     require_input_coverage(data, expected_inputs, expected_absences)
     verify_inputs(data)

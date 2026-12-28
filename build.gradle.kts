@@ -477,9 +477,16 @@ tasks.matching { it.name.startsWith("prepareRunWorldGameTestServer") }.configure
     dependsOn(syncWorldGameTestStructures)
 }
 
+// The retained full ecology fixture still exercises Enderman Overhaul after
+// its removal from the pack. Never substitute for a missing active pack pin.
+val fixtureOnlyRoot = file("src/worldGameTest/fixture-only")
+val fixtureOnlyConfig = "config/endermanoverhaul.json"
+fun geologicalRoot(path: String) = if (path == "mods/enderman-overhaul.pw.toml" || path == fixtureOnlyConfig)
+    fixtureOnlyRoot else geologicalPackRoot
+
 val verifyGeologicalPins = tasks.register("verifyGeologicalPins") {
     dependsOn(tasks.named("reobfJar"), prepareGeologyTestRun)
-    inputs.files(geologicalArchives.map { geologicalPackRoot.resolve(it["pin"].toString()) })
+    inputs.files(geologicalArchives.map { it["pin"].toString().let { path -> geologicalRoot(path).resolve(path) } })
     doLast {
         val hashes = linkedMapOf<String, String>()
         fun digests(file: File, vararg algorithms: String): Map<String, String> {
@@ -498,7 +505,8 @@ val verifyGeologicalPins = tasks.register("verifyGeologicalPins") {
         val resolved = pinnedGeologicalArchives.resolvedConfiguration.resolvedArtifacts
         geologicalArchives.forEach { archive ->
             val coordinate = archive["coordinate"].toString().substringBefore('@')
-            val pin = geologicalPackRoot.resolve(archive["pin"].toString())
+            val path = archive["pin"].toString()
+            val pin = geologicalRoot(path).resolve(path)
             require(pin.isFile) { "Missing committed pack pin: $pin" }
             val text = pin.readText()
             fun value(key: String) = Regex("(?m)^" + Regex.escape(key) + "\\s*=\\s*\"([^\"]+)\"")
@@ -520,9 +528,10 @@ val verifyGeologicalPins = tasks.register("verifyGeologicalPins") {
         hashes["director_reobf_artifact"] = digest(layout.buildDirectory.file("reobfJar/output.jar").get().asFile, "SHA-256")
         val packHashes = linkedMapOf<String, String>()
         geologicalPackInputs.forEach { pattern ->
-            val files = fileTree(geologicalPackRoot) { include(pattern) }.files
+            val root = geologicalRoot(pattern)
+            val files = fileTree(root) { include(pattern) }.files
             require(files.isNotEmpty()) { "Missing declared geological qualification input: $pattern" }
-            files.sorted().forEach { packHashes[it.relativeTo(geologicalPackRoot).invariantSeparatorsPath] = digest(it, "SHA-256") }
+            files.sorted().forEach { packHashes[it.relativeTo(root).invariantSeparatorsPath] = digest(it, "SHA-256") }
         }
         geologyTestRun.resolve("qualification-inputs.json").writeText(JsonOutput.prettyPrint(JsonOutput.toJson(mapOf(
             "fixture_id" to nativeFixtureId, "native_sha256" to hashes, "pack_sha256" to packHashes,
@@ -531,7 +540,8 @@ val verifyGeologicalPins = tasks.register("verifyGeologicalPins") {
 }
 val prepareGeologicalInputs = tasks.register<Copy>("prepareGeologicalInputs") {
     dependsOn(verifyGeologicalPins)
-    from(geologicalPackRoot) { include(geologicalPackInputs) }
+    from(geologicalPackRoot) { include(geologicalPackInputs - fixtureOnlyConfig) }
+    from(fixtureOnlyRoot) { include(fixtureOnlyConfig) }
     into(geologyTestRun)
 }
 val syncGeologicalStructures = tasks.register<Copy>("syncGeologicalStructures") {
