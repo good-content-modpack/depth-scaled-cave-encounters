@@ -1,10 +1,12 @@
 package com.goodcontent.depthscaledcaveencounters;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 final class DirectorPolicy {
     static final int NATIVE_CADENCE_MIN = 240;
@@ -20,6 +22,10 @@ final class DirectorPolicy {
     static final int PACKET_TELEGRAPH_TICKS = 40;
 
     private DirectorPolicy() {}
+
+    static boolean nativeEntryAllowed(ResourceLocation entity, int cost, Predicate<EcologyDefinition.Entry> selectable) {
+        return selectable.test(new EcologyDefinition.Entry(entity, EcologyDefinition.Role.LINE, 0.0, 1, cost, 0, 0));
+    }
 
     private static double horizontalDistanceSquared(BlockPos floor, Vec3 position) {
         double dx = floor.getX() + 0.5 - position.x, dz = floor.getZ() + 0.5 - position.z;

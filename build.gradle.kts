@@ -2,6 +2,7 @@ import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import java.time.Instant
@@ -48,7 +49,7 @@ val geologyGameTest = sourceSets.create("geologyGameTest") {
 }
 val rootContractSources = sourceSets.create("rootContractTest") {
     java.srcDir("src/worldGameTest/java")
-    java.include("**/CatalogueRootAccount.java", "**/CatalogueRootAccountTest.java", "**/NativeInitialRootAbiTest.java", "**/FixtureGlmAbiTest.java")
+    java.include("**/CatalogueRootAccount.java", "**/CatalogueRootAccountTest.java", "**/NativeInitialRootAbiTest.java", "**/FixtureGlmAbiTest.java", "**/CodecDispatchLedger.java")
     compileClasspath += sourceSets.main.get().output + sourceSets.test.get().compileClasspath
     runtimeClasspath += output + compileClasspath + configurations.testRuntimeClasspath.get() + worldGameTest.output
 }
@@ -236,27 +237,30 @@ mixin {
 
 tasks.compileJava {
     val actualRefmap = layout.buildDirectory.file("generated/authoritative/depth_scaled_cave_encounters.refmap.json")
+    val processorRefmaps = listOf("compileJava-refmap.json", "depth_scaled_cave_encounters.refmap.json")
+        .map { layout.buildDirectory.file("tmp/compileJava/$it") }
     outputs.file(actualRefmap)
     // A missing authoritative refmap must recompile Java sources, not run the
     // post-compile check after an incremental no-source-change invocation.
     options.isIncremental = false
     // MixinExtras registers WrapOperation before Mixin's injector processor scans it.
     options.compilerArgs.addAll(listOf("-processor", "com.llamalad7.mixinextras.ap.MixinExtrasAP,org.spongepowered.tools.obfuscation.MixinObfuscationProcessorInjection,org.spongepowered.tools.obfuscation.MixinObfuscationProcessorTargets"))
+    doFirst {
+        processorRefmaps.forEach { file -> Files.deleteIfExists(file.get().asFile.toPath()) }
+    }
     doLast {
-        val emitted = listOf("compileJava-refmap.json", "depth_scaled_cave_encounters.refmap.json")
-            .map { layout.buildDirectory.file("tmp/compileJava/$it").get().asFile }
-            .filter { it.isFile }
-        check(emitted.isNotEmpty()) { "Initial-root Mixin processor did not produce its actual refmap" }
+        val emitted = processorRefmaps.map { it.get().asFile }.filter { it.isFile }
+        check(emitted.isNotEmpty()) { "Initial-root Mixin processor did not produce a fresh refmap" }
         check(emitted.map { it.readBytes().toList() }.distinct().size == 1) {
             "Mixin processors emitted divergent refmaps"
+        }
+        val text = emitted.first().readText()
+        check(text.contains("DamnedInitialRootMixin") && text.contains("EntityType;m_262496_")) {
+            "Initial-root refmap must bind the actual production native EntityType.spawn invocation"
         }
         actualRefmap.get().asFile.apply {
             parentFile.mkdirs()
             emitted.first().copyTo(this, overwrite = true)
-        }
-        val text = actualRefmap.get().asFile.readText()
-        check(text.contains("DamnedInitialRootMixin") && text.contains("EntityType;m_262496_")) {
-            "Initial-root refmap must bind the actual production native EntityType.spawn invocation"
         }
     }
 }
@@ -278,6 +282,7 @@ tasks.processResources {
 }
 
 tasks.named<Jar>("jar") {
+    destinationDirectory = layout.buildDirectory.dir("intermediates/main-jar")
     val refmapName = "depth_scaled_cave_encounters.refmap.json"
     val generatedRefmap = layout.buildDirectory.file("generated/authoritative/depth_scaled_cave_encounters.refmap.json")
     val developmentRefmap = layout.buildDirectory.file("resources/main/$refmapName")
@@ -377,12 +382,15 @@ tasks.named<Jar>("sourcesJar") {
     exclude("**/GeologicalDefinitionGameTests*", "native-case-inventory.json")
 }
 val verifyWorldProfilePins = tasks.register("verifyWorldProfilePins") {
+    val minecraftSdk = providers.gradleProperty("minecraft_version")
+    inputs.property("minecraftSdk", minecraftSdk)
     inputs.files(worldProfileInputFile, geologicalPackRoot.resolve(worldDeepVoid["pin"].toString()))
     doLast {
         project.exec {
             commandLine("python3", "-B", "gradle/verify-world-fixture.py",
                 "--root-pin", geologicalPackRoot.resolve(worldDeepVoid["pin"].toString()).absolutePath,
                 "--deep-void-archive", pinnedWorldDeepVoid.singleFile.absolutePath,
+                "--minecraft-version", minecraftSdk.get(),
                 "--pin-proof", layout.buildDirectory.file("verification/$nativeFixtureId/world-profile-pin-proof.json").get().asFile.absolutePath)
         }
     }
@@ -390,7 +398,7 @@ val verifyWorldProfilePins = tasks.register("verifyWorldProfilePins") {
 val verifyWorldFixtureProfile = tasks.register("verifyWorldFixtureProfile") {
     dependsOn(worldGameTest.classesTaskName, geologyGameTest.classesTaskName, verifyWorldProfilePins)
     inputs.files(fileTree("src/worldGameTest"), file("gradle/verify-world-fixture.py"),
-        file("gradle/world-catalogue-adaptations.json"))
+        file("gradle/world-catalogue-adaptations.json"), file("gradle/world-fixture-teardown-adaptations.json"))
     doLast {
         project.exec {
             commandLine("python3", "-B", "gradle/verify-world-fixture.py",
@@ -410,12 +418,25 @@ val verifyWorldFixtureArchives = tasks.register("verifyWorldFixtureArchives") {
     }
 }
 
-val stageRuntimeJar by tasks.registering(Copy::class) {
+val stageRuntimeJar by tasks.registering {
     group = "build"
-    dependsOn(tasks.named("reobfJar"))
-    from(layout.buildDirectory.file("reobfJar/output.jar"))
-    into(layout.buildDirectory.dir("libs"))
-    rename { "${base.archivesName.get()}-$version.jar" }
+    val reobf = tasks.named<net.minecraftforge.gradle.userdev.tasks.RenameJarInPlace>("reobfJar")
+    dependsOn(reobf)
+    val source = reobf.flatMap { it.input }
+    val output = layout.buildDirectory.file("libs/${base.archivesName.get()}-$version.jar")
+    inputs.file(source)
+    outputs.file(output)
+    doLast {
+        val sourceFile = source.get().asFile
+        check(sourceFile.isFile && sourceFile.length() > 0) { "Missing reobfuscated runtime JAR: $sourceFile" }
+        val target = output.get().asFile.toPath()
+        Files.createDirectories(target.parent)
+        val temporary = Files.createTempFile(target.parent, ".runtime-", ".jar")
+        try {
+            Files.copy(sourceFile.toPath(), temporary, StandardCopyOption.REPLACE_EXISTING)
+            Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally { Files.deleteIfExists(temporary) }
+    }
 }
 
 tasks.named("assemble") { dependsOn(stageRuntimeJar) }
@@ -461,8 +482,19 @@ val verifyGeologicalPins = tasks.register("verifyGeologicalPins") {
     inputs.files(geologicalArchives.map { geologicalPackRoot.resolve(it["pin"].toString()) })
     doLast {
         val hashes = linkedMapOf<String, String>()
-        fun digest(file: File, algorithm: String) = MessageDigest.getInstance(algorithm)
-            .digest(file.readBytes()).joinToString("") { "%02x".format(it) }
+        fun digests(file: File, vararg algorithms: String): Map<String, String> {
+            val running = algorithms.toSet().associateWith { MessageDigest.getInstance(it) }
+            file.inputStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    running.values.forEach { it.update(buffer, 0, n) }
+                }
+            }
+            return running.mapValues { (_, digest) -> digest.digest().joinToString("") { "%02x".format(it) } }
+        }
+        fun digest(file: File, algorithm: String) = digests(file, algorithm).getValue(algorithm)
         val resolved = pinnedGeologicalArchives.resolvedConfiguration.resolvedArtifacts
         geologicalArchives.forEach { archive ->
             val coordinate = archive["coordinate"].toString().substringBefore('@')
@@ -473,10 +505,12 @@ val verifyGeologicalPins = tasks.register("verifyGeologicalPins") {
                 .find(text)?.groupValues?.get(1) ?: error("Missing $key in $pin")
             val original = resolved.single { it.moduleVersion.id.toString() == coordinate }.file
             val expected = value("hash")
-            require(digest(original, value("hash-format").replace("sha", "SHA-")).equals(expected, true)) {
+            val algorithm = value("hash-format").replace("sha", "SHA-")
+            val originalHashes = digests(original, algorithm, "SHA-256")
+            require(originalHashes.getValue(algorithm).equals(expected, true)) {
                 "Pinned native archive mismatch for $coordinate / $pin"
             }
-            hashes[coordinate] = digest(original, "SHA-256")
+            hashes[coordinate] = originalHashes.getValue("SHA-256")
         }
         listOf("cross-mod-fixes-and-tweaks" to "cross-mod-fixes-and-tweaks-0.1.9.jar",
             "deaths-door-injuries-and-treatment" to "deaths-door-injuries-and-treatment-1.0.0.jar",

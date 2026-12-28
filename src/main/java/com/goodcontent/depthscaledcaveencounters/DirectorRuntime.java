@@ -141,7 +141,8 @@ final class DirectorRuntime {
             if (e.blend != null) e.blend.save(tag);
             CompoundTag counts = new CompoundTag(); e.encounterCounts.forEach((id, count) -> counts.putInt(id.toString(), count)); tag.put("Counts", counts);
             list.add(tag);
-        }); root.put("List", list); DirectorSavedData.get(server).encounters(root);
+        });
+        root.put("List", list);
         CompoundTag mobs = new CompoundTag();
         mobEncounter.forEach((mob, encounter) -> {
             if (!debugEncounter(encounter)) mobs.putUUID(mob.toString(), encounter);

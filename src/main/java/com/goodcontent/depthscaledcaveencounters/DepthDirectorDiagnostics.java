@@ -8,7 +8,6 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.Mob;
-import net.minecraftforge.registries.ForgeRegistries;
 
 import java.util.List;
 import java.util.UUID;
@@ -54,7 +53,7 @@ public final class DepthDirectorDiagnostics {
 
     public static String diagnose(ServerLevel level, List<ServerPlayer> players,
                                   ResourceLocation entity, BlockPos position) {
-        EntityType<?> type = ForgeRegistries.ENTITY_TYPES.getValue(entity);
+        EntityType<?> type = ExactEntityTypes.resolve(entity);
         Mob mob = type == null ? null : type.create(level) instanceof Mob created ? created : null;
         if (mob == null) return "entity does not create a Mob";
         try {

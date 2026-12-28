@@ -108,6 +108,8 @@ final class SpawnLocator {
                                int maximumCost, Predicate<EcologyDefinition.Entry> selectable, RootAuthority authority,
                                Predicate<BlockPos> corridor) {
         if (players.isEmpty() || !corridor.test(position)) return SpawnResult.failed();
+        Candidate site = inspectSite(level, players, position).candidate().orElse(null);
+        if (site == null) return SpawnResult.failed();
         boolean mapped = GeologicalRegistry.INSTANCE.sample(level, position).mapped();
         for (int attempt = 0; attempt < 8; attempt++) {
             Selection selection;
@@ -118,7 +120,7 @@ final class SpawnLocator {
                 EcologyDefinition.Entry entry = choice.entry().roster();
                 selection = new Selection(ForgeRegistries.ENTITY_TYPES.getValue(entry.entity()), entry.entity(),
                         entry.cost(), entry.role(), choice.habitat().toString());
-            } else selection = blend == null ? nativeSelection(level, position, random)
+            } else selection = blend == null ? nativeSelection(level, position, random, selectable)
                     : authoredSelection(blend, depth, random, allowHeavy, maximumCost, selectable);
             if (selection == null || selection.type == null || selection.cost > maximumCost || selection.type.is(DENIED))
                 continue;
@@ -127,10 +129,13 @@ final class SpawnLocator {
             GeologicalDefinition.Offspring policy = DirectorLineages.policy(mob);
             if (selection.cost + policy.credits() > maximumCost) { mob.discard(); continue; }
             ensureApproachRange(mob);
-            Candidate candidate = validateCandidate(level, players, position, mob).orElse(null);
-            if (candidate == null) { mob.discard(); continue; }
-            SpawnResult result = finishSpawn(level, candidate, selection, policy, mob, random, players, authority, corridor);
+            if (inspectBody(level, site, mob).candidate().isEmpty()) { mob.discard(); continue; }
+            SpawnResult result = finishSpawn(level, site, selection, policy, mob, random, players, authority, corridor);
             if (result.spawned() || result.terminal()) return result;
+            // Forge spawn hooks can change the site. Recheck after calling them,
+            // not after an ordinary body-size or navigation alternative fails.
+            site = inspectSite(level, players, position).candidate().orElse(null);
+            if (site == null) return SpawnResult.failed();
         }
         return SpawnResult.failed();
     }
@@ -141,7 +146,7 @@ final class SpawnLocator {
         mob.moveTo(candidate.position.getX() + 0.5, candidate.position.getY(), candidate.position.getZ() + 0.5,
                 random.nextFloat() * 360.0F, 0.0F);
         if (!eventSpawnPositionAllowed(mob, level) || !level.noCollision(mob)
-                || !level.getWorldBorder().isWithinBounds(mob.getBoundingBox())
+                || !RootReplacementBody.insideBorder(level, mob.getBoundingBox())
                 || !corridor.test(mob.blockPosition()) || !DirectorRuntime.INSTANCE.reserveAdmission(level.getServer())) {
             mob.discard();
             return SpawnResult.failed();
@@ -260,7 +265,8 @@ final class SpawnLocator {
                     && type.getCategory() == MobCategory.CREATURE);
     }
 
-    private static Selection nativeSelection(ServerLevel level, BlockPos position, RandomSource random) {
+    private static Selection nativeSelection(ServerLevel level, BlockPos position, RandomSource random,
+                                            Predicate<EcologyDefinition.Entry> selectable) {
         Optional<MobSpawnSettings.SpawnerData> selected = level.getBiome(position).value().getMobSettings()
                 .getMobs(MobCategory.MONSTER).getRandom(random);
         if (selected.isEmpty()) return null;
@@ -274,7 +280,9 @@ final class SpawnLocator {
         preview.discard();
         if (health > 80.0) return null;
         int cost = Math.max(1, Math.min(8, (int) Math.ceil(health / 20.0) + (int) Math.floor(armor / 10.0)));
-        return new Selection(type, ForgeRegistries.ENTITY_TYPES.getKey(type), cost, EcologyDefinition.Role.LINE, "native");
+        ResourceLocation id = ForgeRegistries.ENTITY_TYPES.getKey(type);
+        if (id == null || !DirectorPolicy.nativeEntryAllowed(id, cost, selectable)) return null;
+        return new Selection(type, id, cost, EcologyDefinition.Role.LINE, "native");
     }
 
     private static Candidate candidate(ServerLevel level, List<ServerPlayer> players, Vec3 anchor,
@@ -319,6 +327,11 @@ final class SpawnLocator {
 
     static CandidateValidation inspectCandidate(ServerLevel level, List<ServerPlayer> players,
                                                 BlockPos position, Mob mob) {
+        CandidateValidation site = inspectSite(level, players, position);
+        return site.candidate().isEmpty() ? site : inspectBody(level, site.candidate().orElseThrow(), mob);
+    }
+
+    private static CandidateValidation inspectSite(ServerLevel level, List<ServerPlayer> players, BlockPos position) {
         if (!level.hasChunkAt(position) || !isFloor(level, position)) {
             return CandidateValidation.rejected(Rejection.OCCUPIED);
         }
@@ -334,12 +347,17 @@ final class SpawnLocator {
                 .min(Comparator.comparingDouble(player -> player.distanceToSqr(Vec3.atCenterOf(position))))
                 .orElse(null);
         if (target == null) return CandidateValidation.rejected(Rejection.NO_TARGET);
+        return CandidateValidation.accepted(new Candidate(position.immutable(), target));
+    }
+
+    private static CandidateValidation inspectBody(ServerLevel level, Candidate site, Mob mob) {
+        BlockPos position = site.position();
         mob.moveTo(position.getX() + 0.5, position.getY(), position.getZ() + 0.5, 0.0F, 0.0F);
         if (!level.noCollision(mob)) return CandidateValidation.rejected(Rejection.COLLISION);
         mob.setOnGround(true);
-        Path path = mob.getNavigation().createPath(target.blockPosition(), 0);
+        Path path = mob.getNavigation().createPath(site.target().blockPosition(), 0);
         if (path == null || !path.canReach()) return CandidateValidation.rejected(Rejection.UNREACHABLE);
-        return CandidateValidation.accepted(new Candidate(position.immutable(), target));
+        return CandidateValidation.accepted(site);
     }
 
     static boolean isFloor(ServerLevel level, BlockPos position) {

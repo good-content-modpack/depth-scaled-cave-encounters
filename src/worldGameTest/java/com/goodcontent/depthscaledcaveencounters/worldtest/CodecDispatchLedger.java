@@ -19,10 +19,11 @@ public final class CodecDispatchLedger {
     private String fault;
     private int starts;
     public synchronized void fail(String reason) { if (fault == null) fault = reason; }
-    public void begin(List<String> ids) {
+    private synchronized void begin(List<String> ids) {
         if (owner != null || ++starts > 4 || ids.isEmpty() || ids.size() > 72
                 || ids.stream().distinct().count() != ids.size() || ids.stream().anyMatch(s -> s.length() > 160)) {
-            fail("APPLY_BOUNDS"); current.remove(); return;
+            fail("APPLY_BOUNDS");
+            throw new IllegalStateException("Original codec apply ownership or bounds violated");
         }
         Frame f = new Frame(); f.ids = List.copyOf(ids); current.set(f); owner = Thread.currentThread();
     }
@@ -70,5 +71,14 @@ public final class CodecDispatchLedger {
             throw new IllegalStateException("Original codec input/body/order differs at " + ordinal + ": " + id
                 + "; original=" + row + "; loaded=" + new Row(id, codec, digest, implementation));
     }
-    public void end() { current.remove(); owner = null; }
+    public void observe(List<String> ids, Runnable original, Runnable verifyReturn) {
+        begin(ids);
+        try {
+            original.run();
+            verifyReturn.run();
+        } finally {
+            end();
+        }
+    }
+    private synchronized void end() { current.remove(); owner = null; }
 }

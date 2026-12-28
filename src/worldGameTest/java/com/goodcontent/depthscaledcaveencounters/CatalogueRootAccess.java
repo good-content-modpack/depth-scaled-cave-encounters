@@ -17,6 +17,8 @@ public final class CatalogueRootAccess {
                 || CatalogueRootAccess.class.getModule() != owner || CatalogueRootAccount.class.getModule() != owner)
             throw new IllegalStateException("Paid catalogue authority must remain in the owning nonshipping fixture module");
     }
+    public static Runnable restoreGeologyAfterFixture() { return GeologicalRegistry.INSTANCE.restoreAfterFixture(); }
+
     // The standalone suite keeps its six native catalogues, but uses real bound rock tags and
     // the production sampler. The companion geology suite loads all ten shipping pack definitions.
     public static void installCadenceGeology(List<EcologyDefinition> ecologies) {

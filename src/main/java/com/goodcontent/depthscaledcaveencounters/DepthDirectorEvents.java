@@ -55,14 +55,16 @@ public final class DepthDirectorEvents {
 
     @SubscribeEvent
     public static void entityJoined(EntityJoinLevelEvent event) {
-        if (!event.getLevel().isClientSide() && event.getEntity() instanceof Mob mob) {
+        if (event.getLevel() instanceof ServerLevel level && event.getEntity() instanceof Mob mob) {
             if (mob.getPersistentData().hasUUID(DirectorDebugRun.MOB_TAG)
                     && !DirectorRuntime.INSTANCE.debugEncounter(mob.getPersistentData().getUUID(DirectorDebugRun.MOB_TAG))) {
                 event.setCanceled(true);
                 mob.discard();
                 return;
             }
-            DirectorRuntime.INSTANCE.registerMob(mob);
+            // Reserved offspring are owned and restored only by the actual insertion completion.
+            if (SpawnLocator.isDirectorMob(mob) && !DirectorLineages.awaitingOffspringInsertion(level, mob))
+                DirectorRuntime.INSTANCE.registerMob(mob);
         }
     }
 

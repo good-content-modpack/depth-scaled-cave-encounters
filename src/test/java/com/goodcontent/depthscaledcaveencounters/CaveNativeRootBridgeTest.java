@@ -7,6 +7,34 @@ import org.junit.jupiter.api.Test;
 import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
 class CaveNativeRootBridgeTest {
+ @Test void nestedNativeCallMasksOuterAdmissionAndRestoresItOnReturnAndThrow() throws Exception {
+  var activeField = CaveNativeRootBridge.class.getDeclaredField("ACTIVE");
+  activeField.setAccessible(true);
+  @SuppressWarnings("unchecked") var scope = (RootScope<Object>) activeField.get(null);
+  var frameType = Class.forName(CaveNativeRootBridge.class.getName() + "$Frame");
+  var constructor = frameType.getDeclaredConstructor(DirectorLineages.RootAdmission.class);
+  constructor.setAccessible(true);
+  var frame = constructor.newInstance((Object) null);
+  var inCall = frameType.getDeclaredField("nativeCall");
+  inCall.setAccessible(true);
+  inCall.setBoolean(frame, true);
+  var failure = new IllegalStateException("nested call failed");
+  var calls = new AtomicInteger();
+  scope.call(frame, () -> {
+   assertNull(CaveNativeRootBridge.nativeSpawn(null, null, BlockPos.ZERO, MobSpawnType.NATURAL, null, args -> {
+    assertNull(scope.current()); calls.incrementAndGet(); return null;
+   }));
+   assertSame(frame, scope.current());
+   assertSame(failure, assertThrows(IllegalStateException.class, () -> CaveNativeRootBridge.nativeSpawn(null, null,
+       BlockPos.ZERO, MobSpawnType.MOB_SUMMONED, null, args -> {
+        assertNull(scope.current()); calls.incrementAndGet(); throw failure;
+       })));
+   assertSame(frame, scope.current());
+   return null;
+  });
+  assertNull(scope.current());
+  assertEquals(2, calls.get());
+ }
  @Test void absentContextForwardsOriginalArgumentsOnce() {
   var calls=new AtomicInteger();var position=new BlockPos(12,-40,30);
   Operation<Entity> original=args->{calls.incrementAndGet();assertEquals(4,args.length);assertNull(args[0]);assertNull(args[1]);assertSame(position,args[2]);assertSame(MobSpawnType.NATURAL,args[3]);return null;};

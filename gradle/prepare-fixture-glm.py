@@ -13,6 +13,14 @@ ROOT = Path(__file__).resolve().parents[1]
 SCOPE = ROOT / 'src/worldGameTest/glm-profiles.json'
 INDEX = 'data/forge/loot_modifiers/global_loot_modifiers.json'
 ID = re.compile(r'[a-z0-9_.-]+:[a-z0-9_./-]+')
+OWNING_SOURCES = ('build.gradle.kts', 'gradle/fixture-glm.gradle', 'gradle/prepare-fixture-glm.py',
+                  'src/worldGameTest/world-profile-inputs.json', 'src/worldGameTest/resources/geological-qualification.json',
+                  'gradle/test-fixture-glm.py', 'gradle/verify-world-fixture.py', 'gradle/world-fixture-teardown-adaptations.json',
+                  'src/worldGameTest/resources/bc_cave_fixture_glm.mixins.json',
+                  'src/worldGameTest/java/com/goodcontent/depthscaledcaveencounters/worldtest/CaveFixtureGlm.java',
+                  'src/worldGameTest/java/com/goodcontent/depthscaledcaveencounters/worldtest/CodecDispatchLedger.java',
+                  'src/worldGameTest/java/com/goodcontent/depthscaledcaveencounters/worldtest/OriginalCodecDispatchProof.java',
+                  'src/worldGameTest/java/com/goodcontent/depthscaledcaveencounters/worldtest/mixin/FixtureGlmLoadMixin.java')
 
 
 def require(ok, message):
@@ -56,7 +64,7 @@ def components(data, coordinate, origin, depth=0):
         require(len(names) == len(set(names)), 'Duplicate SDK archive entry')
         indexes, resources, classes = [], {}, {}
         for name in names:
-            if re.fullmatch(r'data/[^/]+/loot_modifiers/global_loot_modifiers.json', name):
+            if re.fullmatch(r'data/[^/]+/loot_modifiers/global_loot_modifiers\.json', name):
                 raw = archive.read(name)
                 index = json.loads(raw)
                 require(isinstance(index.get('entries', []), list), 'Invalid original SDK index')
@@ -160,15 +168,11 @@ def project(scope, profile, root_index, inventory, root_override):
 
 
 def prepare(bindings_path, pack_root, profile, output):
+    require(output.name == profile and not output.exists() and not output.is_symlink(),
+            'Refusing existing or misnamed fixture output; retain and choose fresh invocation')
     inputs = {}
     bindings = json.loads(read(bindings_path, inputs))
-    for relative in ('build.gradle.kts', 'gradle/fixture-glm.gradle', 'gradle/prepare-fixture-glm.py',
-                     'src/worldGameTest/world-profile-inputs.json',
-                     'src/worldGameTest/resources/geological-qualification.json',
-                     'gradle/test-fixture-glm.py', 'gradle/verify-world-fixture.py',
-                     'src/worldGameTest/resources/bc_cave_fixture_glm.mixins.json',
-                     'src/worldGameTest/java/com/goodcontent/depthscaledcaveencounters/worldtest/CaveFixtureGlm.java',
-                     'src/worldGameTest/java/com/goodcontent/depthscaledcaveencounters/worldtest/mixin/FixtureGlmLoadMixin.java'):
+    for relative in OWNING_SOURCES:
         read(ROOT / relative, inputs)
     scope_bytes = read(SCOPE, inputs)
     scope = json.loads(scope_bytes)
@@ -217,7 +221,7 @@ def prepare(bindings_path, pack_root, profile, output):
     (output / 'pack/pack.mcmeta').write_bytes(encode({'pack': {'pack_format': 15, 'description': pack_id}}))
     (output / 'root-parent-global-loot-modifiers.json').write_bytes(root_bytes)
     (output / 'manifest.json').write_bytes(encode(result))
-    verify(output / 'manifest.json')
+    verify(output / 'manifest.json', bindings_path, pack_root)
     return result
 
 
@@ -227,13 +231,23 @@ def verify_inputs(data):
     require(all(not Path(path).exists() for path in data['absent_root_overrides']), 'Root override appeared')
 
 
-def verify(path):
+def require_input_coverage(data, expected_inputs, expected_absences):
+    require(set(data['inputs']) == expected_inputs, 'Manifest original/source input coverage differs from current bindings')
+    require(data['absent_root_overrides'] == expected_absences, 'Manifest Root override absence coverage differs')
+
+
+def verify(path, bindings_path, pack_root):
     data = json.loads(path.read_bytes())
-    verify_inputs(data)
     scope = json.loads(SCOPE.read_bytes())
     require(data['schema'] == 'bc.cave.fixture_glm_manifest.v1' and sha(SCOPE.read_bytes()) == data['scope_sha256'], 'Manifest/scope schema or hash drift')
     projection = data['projection']
-    spec = scope['profiles'][data['profile']]
+    profile = data['profile']
+    spec = scope['profiles'][profile]
+    require(profile == path.parent.name and data['attempt'] == path.parent.parent.name, 'Fixture attempt/profile path differs')
+    bindings = json.loads(bindings_path.read_bytes())
+    current = bindings['profiles'][profile]
+    require([entry['coordinate'] for entry in current] == [entry['coordinate'] for entry in spec['originals']],
+            'Current original SDK binding order differs')
     require(projection['ordered_ids'] == spec['ordered_ids'], 'Manifest own domain drift')
     require(projection['explicit_exclusions'] == spec['explicit_exclusions'] and projection['typed_ids'] == spec['typed_ids'], 'Manifest authority/type closure drift')
     require([row['id'] for row in projection['rows']] == spec['ordered_ids'], 'Manifest resource coverage/order drift')
@@ -241,6 +255,13 @@ def verify(path):
         namespace, key = row['id'].split(':', 1)
         require(row['resource'] == f'data/{namespace}/loot_modifiers/{key}.json' and
                 row['codec'] in scope['outer_codecs'] and re.fullmatch('[a-f0-9]{64}', row['sha256']), 'Manifest included resource/codec drift')
+    expected_inputs = {str(p.resolve()) for p in (bindings_path, SCOPE, pack_root / 'kubejs' / INDEX,
+                      *(ROOT / name for name in OWNING_SOURCES),
+                      *(Path(item['path']) for item in current + bindings['supplemental']),
+                      *(pack_root / entry['root_pin'] for entry in spec['originals'] if entry['root_pin']))}
+    expected_absences = [str((pack_root / 'kubejs' / row['resource']).resolve()) for row in projection['rows']]
+    require_input_coverage(data, expected_inputs, expected_absences)
+    verify_inputs(data)
     require(projection['gameplay_effect_acceptance'] is False, 'Loading is not gameplay-effect acceptance')
     require(sha((path.parent / 'root-parent-global-loot-modifiers.json').read_bytes()) == data['canonical_root_index_sha256'], 'Retained canonical parent differs')
     raw = (path.parent / 'pack' / INDEX).read_bytes()
@@ -256,7 +277,13 @@ def main():
     parser.add_argument('--output', type=Path)
     parser.add_argument('--verify', type=Path)
     args = parser.parse_args()
-    data = verify(args.verify) if args.verify else prepare(args.bindings, args.root, args.profile, args.output)
+    required = ('bindings', 'root') if args.verify is not None else ('bindings', 'root', 'profile', 'output')
+    missing = ['--' + name for name in required if getattr(args, name) is None]
+    if missing:
+        parser.error('required arguments: ' + ', '.join(missing))
+    if args.verify is not None and (args.profile is not None or args.output is not None):
+        parser.error('--verify cannot be combined with --profile or --output')
+    data = verify(args.verify, args.bindings, args.root) if args.verify else prepare(args.bindings, args.root, args.profile, args.output)
     print(f"Cave fixture GLM {data['profile']}: {len(data['projection']['ordered_ids'])} explicit Root members; SOURCE preparation/verification only")
 
 

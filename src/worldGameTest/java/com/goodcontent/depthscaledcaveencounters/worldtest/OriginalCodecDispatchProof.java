@@ -28,7 +28,9 @@ public final class OriginalCodecDispatchProof {
         if (bytes.length > 256 * 1024) throw new IllegalArgumentException("Root input overflow");
         return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
     }
-    public static void begin(List<String> ids) { try { LEDGER.begin(ids); } catch (Throwable error) { reject(); } }
+    public static void observe(List<String> ids, Runnable original, Runnable verifyReturn) {
+        LEDGER.observe(ids, original, verifyReturn);
+    }
     public static void before(ResourceLocation row, JsonElement input) {
         try { LEDGER.before(row.toString(), input.getAsJsonObject().get("type").getAsString(), digest(input)); }
         catch (Throwable error) { reject(); }
@@ -65,5 +67,4 @@ public final class OriginalCodecDispatchProof {
         if (broken) throw new IllegalStateException("Original codec observer failed");
         LEDGER.requireLoaded(ordinal, id.toString(), codec.toString(), digest(canonicalInput), loaded.getClass().getName());
     }
-    public static void end() { LEDGER.end(); }
 }

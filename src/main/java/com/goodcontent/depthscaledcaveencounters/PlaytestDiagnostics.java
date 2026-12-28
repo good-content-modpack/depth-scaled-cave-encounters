@@ -18,12 +18,7 @@ public final class PlaytestDiagnostics {
     }
     @SubscribeEvent public static void stopped(ServerStoppedEvent event) { LOG.reset("server"); }
 
-    @Mod.EventBusSubscriber(modid = "depth_scaled_cave_encounters", value = net.minecraftforge.api.distmarker.Dist.CLIENT)
-    public static final class ClientLifecycle {
-        @SubscribeEvent public static void disconnect(net.minecraftforge.client.event.ClientPlayerNetworkEvent.LoggingOut event) {
-            LOG.reset("client");
-        }
-    }
+    // Director producers are server-side. Integrated client logout must not flush their window.
 
     @Mod.EventBusSubscriber(modid = "depth_scaled_cave_encounters", bus = Mod.EventBusSubscriber.Bus.MOD)
     public static final class Startup {

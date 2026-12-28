@@ -94,6 +94,46 @@ public final class PlaytestLogContractTest {
         check(parse.apply(valid + "x".repeat(16385)).equals("UNKNOWN"), "unbounded metadata accepted");
         check(parse.apply("schema=\\uZZZZ").equals("UNKNOWN"), "malformed properties raised into gameplay");
     }
+    @Test public void sinkFailureCannotEscapeOrCountAsEmitted() {
+        AtomicLong now = new AtomicLong();
+        class Flaky implements PlaytestLog.Sink {
+            final List<String> messages = new ArrayList<>();
+            boolean rejectEnable;
+            String rejectWrite;
+            public boolean enabled(String category, String level) {
+                if (rejectEnable) throw new IllegalStateException("enabled failed");
+                return true;
+            }
+            public void write(String category, String level, String message) {
+                if (category.equals(rejectWrite)) throw new IllegalStateException("write failed");
+                messages.add(message);
+            }
+        }
+        var sink = new Flaky();
+        var log = new PlaytestLog("test_mod", sink, now::get, new Properties());
+        sink.rejectEnable = true;
+        check(!log.enabled("action") && !log.traceEnabled("action"), "throwing sink remained enabled");
+        log.event("action", "disabled", "server", "observed", "test", () -> { throw new AssertionError("disabled supplier"); });
+        sink.rejectEnable = false;
+        sink.rejectWrite = "status";
+        log.status("server");
+        sink.rejectWrite = null;
+        log.status("server");
+        log.status("server");
+        check(sink.messages.size() == 1, "status retry failed or emitted twice");
+        sink.rejectWrite = "action";
+        log.event("action", "failed", "server", "observed", "test", () -> "");
+        sink.rejectWrite = null;
+        log.event("action", "ok", "server", "observed", "test", () -> "");
+        now.set(30_000_000_000L);
+        log.summary("server");
+        check(sink.messages.get(2).contains("attempted=2 emitted=1 suppressed=1"), "failed detail counted as delivered");
+        log.event("action", "next", "server", "observed", "test", () -> "");
+        sink.rejectWrite = "summary";
+        now.set(60_000_000_000L);
+        log.summary("server");
+        check(log.aggregationKeys() == 0, "failed summary retained its expired window");
+    }
     @Test public void concurrentProducersShareOneBudget() throws Exception {
         Capture sink = new Capture(); PlaytestLog log = new PlaytestLog("test_mod", sink, () -> 0L, new Properties());
         List<Thread> threads = new ArrayList<>();
@@ -110,6 +150,7 @@ public final class PlaytestLogContractTest {
         tests.disabledIsLazyAndStatusIsExplicit(); tests.globalBudgetSummariesAndTeardownDoNotRearmAllowance();
         tests.boundedCardinalityEscapingAndLength(); tests.traceRequiresValidMatchingFocusAndExpiresWithoutRearming();
         tests.concurrentProducersShareOneBudget(); tests.sourceIdentityIsBoundedAndRejectsOtherModsOrMalformedMetadata();
-        System.out.println("PlaytestLog contract: 6 cases passed");
+        tests.sinkFailureCannotEscapeOrCountAsEmitted();
+        System.out.println("PlaytestLog contract: 7 cases passed");
     }
 }

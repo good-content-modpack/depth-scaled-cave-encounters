@@ -1,5 +1,6 @@
 package com.goodcontent.depthscaledcaveencounters;
 
+import com.goodcontent.depthscaledcaveencounters.worldtest.CodecDispatchLedger;
 import org.junit.jupiter.api.Test;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.*;
@@ -25,29 +26,46 @@ class FixtureGlmAbiTest {
         }
         return result;
     }
-    @Test void privateOriginalReturnHandlerHasOnePublicDescriptorDispatcher() throws Exception {
+    @Test void privateOriginalWrapperHasOnePublicDispatcherAndOneOriginalCall() throws Exception {
         ClassNode mixin = read("com/goodcontent/depthscaledcaveencounters/worldtest/mixin/FixtureGlmLoadMixin");
-        var handlers = mixin.methods.stream().filter(method -> method.name.equals("cave$observeActualNativeReturn")).toList();
+        var handlers = mixin.methods.stream().filter(method -> method.name.equals("cave$observeActualNativeApply")).toList();
         assertEquals(1, handlers.size());
         var handler = handlers.get(0);
         assertTrue((handler.access & Opcodes.ACC_PRIVATE) != 0);
         assertEquals(0, handler.access & Opcodes.ACC_STATIC);
         var inject = handler.visibleAnnotations.stream().filter(annotation ->
-            annotation.desc.equals("Lorg/spongepowered/asm/mixin/injection/Inject;")).findFirst().orElseThrow();
+            annotation.desc.equals("Lcom/llamalad7/mixinextras/injector/wrapmethod/WrapMethod;")).findFirst().orElseThrow();
         Map<String, Object> values = new HashMap<>();
         for (int i = 0; i < inject.values.size(); i += 2) values.put((String) inject.values.get(i), inject.values.get(i + 1));
         assertEquals(1, values.get("require"));
         assertEquals(Boolean.FALSE, values.get("remap"));
         assertEquals(List.of("apply(Ljava/util/Map;Lnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/util/profiling/ProfilerFiller;)V"), values.get("method"));
-        var at = (AnnotationNode) ((List<?>) values.get("at")).get(0);
-        assertEquals("RETURN", at.values.get(at.values.indexOf("value") + 1));
+        assertEquals(1, values.get("allow"));
+        assertEquals(1, calls(mixin).stream().filter(call -> call.owner.equals("com/llamalad7/mixinextras/injector/wrapoperation/Operation")
+            && call.name.equals("call")).count());
         assertEquals(1, calls(mixin).stream().filter(call -> call.owner.equals(FIXTURE)
-            && call.name.equals("atNativeApplyReturn")
-            && call.desc.equals("(Lnet/minecraftforge/common/loot/LootModifierManager;Ljava/util/Map;Lnet/minecraft/server/packs/resources/ResourceManager;)V")).count());
+            && call.name.equals("aroundOriginalApply")
+            && call.desc.equals("(Lnet/minecraftforge/common/loot/LootModifierManager;Ljava/util/Map;Lnet/minecraft/server/packs/resources/ResourceManager;Ljava/lang/Runnable;)V")).count());
         ClassNode fixture = read(FIXTURE);
         assertTrue((fixture.access & Opcodes.ACC_PUBLIC) != 0);
-        var dispatch = fixture.methods.stream().filter(method -> method.name.equals("atNativeApplyReturn")).findFirst().orElseThrow();
+        var dispatch = fixture.methods.stream().filter(method -> method.name.equals("aroundOriginalApply")).findFirst().orElseThrow();
         assertEquals(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, dispatch.access & (Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC));
+    }
+    @Test void successfulApplyFollowedByThrowingApplyReleasesCodecOwnership() {
+        var ledger = new CodecDispatchLedger();
+        var order = new ArrayList<String>();
+        var key = List.of("test:row");
+        ledger.observe(key, () -> order.add("first"), () -> order.add("verified"));
+        var original = new IllegalStateException("native failure");
+        var escaped = assertThrows(IllegalStateException.class, () -> ledger.observe(key, () -> {
+            ledger.before("test:row", "test:codec", "a".repeat(64));
+            assertTrue(ledger.active());
+            throw original;
+        }, () -> fail("Thrown native apply cannot report success")));
+        assertSame(original, escaped);
+        assertFalse(ledger.active());
+        ledger.observe(key, () -> order.add("re-entered"), () -> order.add("verified again"));
+        assertEquals(List.of("first", "verified", "re-entered", "verified again"), order);
     }
     @Test void fixtureReadsActualPublicCollectionNeverPrivateMapOrSecondDecodeApply() throws Exception {
         var calls = calls(read(FIXTURE));

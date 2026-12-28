@@ -52,7 +52,7 @@ public final class DirectorLineages extends SavedData {
         finishing.clear();
     }
     private int pendingRoots;
-    private int pendingChildren;
+    private final Set<Mob> pendingChildren = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     private String lastFailure = "none";
 
     static DirectorLineages get(MinecraftServer server) {
@@ -173,7 +173,11 @@ public final class DirectorLineages extends SavedData {
 
     static int pending(MinecraftServer server) {
         DirectorLineages data = get(server);
-        return data.pendingRoots + data.pendingChildren;
+        return data.pendingRoots + data.pendingChildren.size();
+    }
+
+    static boolean awaitingOffspringInsertion(ServerLevel level, Mob child) {
+        return get(level.getServer()).pendingChildren.contains(child);
     }
 
     static void died(Mob mob) {
@@ -248,7 +252,7 @@ public final class DirectorLineages extends SavedData {
         Mob child = event.child();
         CompoundTag previous = child.getPersistentData().copy();
         Set<String> previousTags = Set.copyOf(child.getTags());
-        data.pendingChildren++;
+        if (!data.pendingChildren.add(child)) { event.setCanceled(true); return; }
         family.credits.reserve(childType);
         mark(child, family);
         child.getPersistentData().putUUID(PARENT, parent.getUUID());
@@ -256,7 +260,7 @@ public final class DirectorLineages extends SavedData {
             child.getPersistentData().putUUID(SpawnLocator.TARGET_NBT, parent.getPersistentData().getUUID(SpawnLocator.TARGET_NBT));
         data.setDirty();
         event.onCompletion(inserted -> {
-            data.pendingChildren--;
+            data.pendingChildren.remove(child);
             if (inserted) {
                 admitted.members.add(child.getUUID());
                 if (BossPolicy.TRUE_FORM.equals(childType)) admitted.heavies.add(child.getUUID());

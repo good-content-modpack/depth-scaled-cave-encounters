@@ -15,6 +15,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.RandomSource;
@@ -44,6 +45,7 @@ import net.minecraftforge.event.level.ExplosionEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.gametest.PrefixGameTestTemplate;
+import net.minecraftforge.fml.util.ObfuscationReflectionHelper;
 import net.minecraftforge.registries.ForgeRegistries;
 
 import java.io.IOException;
@@ -52,6 +54,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -68,14 +71,31 @@ public final class GeologicalWorldGameTests {
 
     @GameTest(templateNamespace = DepthDirectorWorldTestMod.MOD_ID, template = "director_cave", timeoutTicks = 240_000)
     public static void pinnedGeologyCatalogueLineagesAndNaturalPopulations(GameTestHelper helper) {
-        Proof proof = new Proof(helper);
-        MinecraftForge.EVENT_BUS.register(proof);
-        helper.onEachTick(proof::tick);
+        var teardown = FixtureTeardown.bind(helper);
+        teardown.run(() -> {
+            var level = helper.getLevel();
+            var spawning = level.getGameRules().getRule(GameRules.RULE_DOMOBSPAWNING);
+            boolean original = spawning.get();
+            var chunks = level.getChunkSource();
+            boolean enemies = ObfuscationReflectionHelper.getPrivateValue(ServerChunkCache.class, chunks, "f_8335_");
+            boolean friendlies = ObfuscationReflectionHelper.getPrivateValue(ServerChunkCache.class, chunks, "f_8336_");
+            teardown.add(() -> spawning.set(original, level.getServer()));
+            teardown.add(() -> chunks.setSpawnSettings(enemies, friendlies));
+            teardown.add(GeologicalRegistry.INSTANCE.restoreAfterFixture());
+            Proof proof = new Proof(helper, teardown);
+            teardown.add(proof::releaseFixtureActors);
+            teardown.add(proof::restoreProbeSamples);
+            teardown.add(() -> MinecraftForge.EVENT_BUS.unregister(proof));
+            MinecraftForge.EVENT_BUS.register(proof);
+            helper.onEachTick(() -> teardown.run(proof::tick));
+        });
     }
 
     public static final class Proof {
         private final GameTestHelper helper;
         private final ServerLevel level;
+        private final FixtureTeardown teardown;
+        private final Set<Entity> ownedActors = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
         private final BlockPos center, candidate, sampleProbe;
         private final JsonObject inputs;
         private final List<ResourceLocation> catalogue = new ArrayList<>();
@@ -103,8 +123,8 @@ public final class GeologicalWorldGameTests {
         private long admittedSecond = Long.MIN_VALUE;
         private int admissionsThisSecond;
 
-        Proof(GameTestHelper helper) {
-            this.helper = helper; level = helper.getLevel();
+        Proof(GameTestHelper helper, FixtureTeardown teardown) {
+            this.helper = helper; level = helper.getLevel(); this.teardown = teardown;
             BlockPos horizontal = helper.absolutePos(new BlockPos(-256, 0, -256));
             center = new BlockPos(horizontal.getX(), -56, horizontal.getZ());
             candidate = DepthDirectorWorldGameTests.roomPosition(center, 0, 42);
@@ -126,10 +146,13 @@ public final class GeologicalWorldGameTests {
 
         public void tick() {
             if (finished) return;
+            ownedActors.removeIf(Entity::isRemoved);
             try { advance(); }
             catch (RuntimeException | Error failure) {
-                observations.put("failure", failure.toString()); write();
-                MinecraftForge.EVENT_BUS.unregister(this); finished = true; throw failure;
+                observations.remove("native_fixture");
+                observations.put("failure", failure.toString());
+                try { write(); } catch (RuntimeException evidence) { if (evidence != failure) failure.addSuppressed(evidence); }
+                throw failure;
             }
         }
 
@@ -145,7 +168,7 @@ public final class GeologicalWorldGameTests {
             checkActualNaturalInsertions();
             if (phase == 0) {
                 level.getGameRules().getRule(GameRules.RULE_DOMOBSPAWNING).set(false, level.getServer());
-                DepthDirectorWorldGameTests.buildArena(level, center);
+                DepthDirectorWorldGameTests.buildArena(level, center, teardown);
                 // A physical overhead layer makes local controlled depth independent of a flat world's heightmap.
                 for (int x = -72; x <= 72; x++) for (int z = -72; z <= 72; z++)
                     level.setBlock(new BlockPos(center.getX() + x, 72, center.getZ() + z), Blocks.STONE.defaultBlockState(), 2);
@@ -169,7 +192,7 @@ public final class GeologicalWorldGameTests {
             if (phase == 2 && now >= deadline) {
                 GeologicalRegistry.Sample thin = GeologicalRegistry.INSTANCE.sample(level, sampleProbe);
                 helper.assertTrue(!thin.mapped() && thin.mappedSamples() == 7, "seven mapped samples must use fallback");
-                originalSamples.forEach((p, state) -> level.setBlock(p, state, 2));
+                restoreProbeSamples();
                 reloadContract();
                 player = registeredPlayer(); phase = 3; deadline = now + 40; return;
             }
@@ -265,7 +288,7 @@ public final class GeologicalWorldGameTests {
         private void startCase() {
             currentId = catalogue.get(index);
             GeologicalDefinition habitat = habitats.stream().filter(h -> h.director().stream().anyMatch(e -> e.roster().entity().equals(currentId))).findFirst().orElseThrow();
-            DepthDirectorWorldGameTests.buildArena(level, center);
+            DepthDirectorWorldGameTests.buildArena(level, center, teardown);
             player.stopRiding();
             player.teleportTo(level, center.getX() + .5, center.getY(), center.getZ() + .5, 0, 0);
             paint(habitat);
@@ -277,7 +300,7 @@ public final class GeologicalWorldGameTests {
                     SpawnLocator.spawnAt(level, List.of(player), deliberatelyUnrelatedTiming, 0, RandomSource.create(0xBADC0DEL + index + attempts),
                             candidate, true, 128, e -> e.entity().equals(currentId)));
             helper.assertTrue(result.spawned(), "warned-position native admission failed for " + currentId + ": " + DepthDirectorDiagnostics.diagnose(level, List.of(player), currentId, candidate));
-            current = result.mob(); countAdmission(); startingPosition = current.position(); caseStarted = level.getGameTime();
+            current = java.util.Objects.requireNonNull(result.mob()); ownedActors.add(current); countAdmission(); startingPosition = current.position(); caseStarted = level.getGameTime();
             GeologicalDefinition.Entry entry = habitat.director().stream().filter(e -> e.roster().entity().equals(currentId)).findFirst().orElseThrow();
             helper.assertTrue(result.cost() == entry.roster().cost() + entry.offspring().credits(), "base plus prepaid reservation must be charged once");
             helper.assertTrue(current.getTarget() == player && SpawnLocator.isDirectorMob(current), "Director targeting/provenance missing for " + currentId);
@@ -360,6 +383,7 @@ public final class GeologicalWorldGameTests {
                 Entity restored = EntityType.loadEntityRecursive(unloadedEntity, level, e -> e);
                 helper.assertTrue(restored instanceof Mob, "native entity save/load must retain Mob type");
                 current = (Mob) restored;
+                ownedActors.add(current);
                 helper.assertTrue(level.addFreshEntity(current), "unloaded marked mob must reinsert without a new root charge");
                 helper.assertTrue(SpawnLocator.isDirectorMob(current) && current.getTarget() == player, "reload must restore pursuit binding");
                 if (GeologicalRegistry.INSTANCE.isHeavy(currentId))
@@ -426,12 +450,13 @@ public final class GeologicalWorldGameTests {
             EntityType<?> lichType = ForgeRegistries.ENTITY_TYPES.getValue(new ResourceLocation("iceandfire:dread_lich"));
             Entity lich = lichType == null ? null : lichType.create(level);
             helper.assertTrue(lich instanceof Mob, "pinned native Dread commander is missing");
-            commander = (Mob) lich; commander.moveTo(current.position()); commander.setNoAi(true);
+            commander = (Mob) lich; ownedActors.add(commander); commander.moveTo(current.position()); commander.setNoAi(true);
             helper.assertTrue(level.addFreshEntity(commander), "unmarked commander fixture insertion failed");
             try { current.getClass().getMethod("setCommanderId", UUID.class).invoke(current, commander.getUUID()); }
             catch (ReflectiveOperationException failure) { throw new IllegalStateException("Pinned Dread commander API changed", failure); }
             var victim = EntityType.ZOMBIE.create(level);
             helper.assertTrue(victim != null, "native kill victim missing"); victim.moveTo(current.position()); victim.setHealth(1); victim.setNoAi(true);
+            ownedActors.add(victim);
             helper.assertTrue(level.addFreshEntity(victim), "unowned victim fixture insertion failed");
             killVictim = victim; commander.setTarget(victim); current.setTarget(victim);
             current.doHurtTarget(victim); // Some native attacks apply their damage on a later animation tick.
@@ -495,6 +520,7 @@ public final class GeologicalWorldGameTests {
             if (currentId == null || !(event.parent() instanceof Mob parent) || !SpawnLocator.isDirectorMob(parent)) return;
             event.onCompletion(inserted -> {
                 if (inserted) {
+                    ownedActors.add(event.child());
                     countAdmission(); offspring.put(event.child().getUUID(), event.child());
                     if (currentId.equals(BossPolicy.LIFESTEALER)) {
                         helper.assertTrue(BossPolicy.TRUE_FORM.equals(ForgeRegistries.ENTITY_TYPES.getKey(event.child().getType()))
@@ -506,7 +532,10 @@ public final class GeologicalWorldGameTests {
         }
         @SubscribeEvent(priority = EventPriority.HIGH) public void joined(EntityJoinLevelEvent event) {
             if (event.isCanceled() || event.getLevel() != level) return;
-            if (event.getEntity() instanceof Projectile shot && current != null && shot.getOwner() == current) projectile = true;
+            if (event.getEntity() instanceof Projectile shot && current != null && shot.getOwner() == current) {
+                ownedActors.add(shot);
+                projectile = true;
+            }
             if (!(event.getEntity() instanceof Mob mob)) return;
             // A nearby spawn is diagnostic only; only the causal completion callback earns credit.
             if (phase == 4 && current != null && bounds().contains(mob.position())
@@ -524,6 +553,7 @@ public final class GeologicalWorldGameTests {
             helper.assertTrue(state != null, "natural actor must originate in the real server spawn loop");
             int cap = MobCategory.MONSTER.getMaxInstancesPerChunk() * state.getSpawnableChunkCount() / (17 * 17);
             helper.assertTrue(state.getMobCategoryCounts().getInt(MobCategory.MONSTER) < cap, "native monster admission must respect the real global cap");
+            ownedActors.add(mob);
             naturalPending.add(mob);
         }
         @SubscribeEvent public void finalized(net.minecraftforge.event.entity.living.MobSpawnEvent.FinalizeSpawn event) {
@@ -584,7 +614,11 @@ public final class GeologicalWorldGameTests {
             GameProfile profile = new GameProfile(UUID.randomUUID(), "geology-proof");
             ServerPlayer p = new ServerPlayer(level.getServer(), level, profile);
             p.setPos(center.getX() + .5, center.getY(), center.getZ() + .5);
-            Connection connection = new Connection(PacketFlow.SERVERBOUND); new EmbeddedChannel(connection);
+            Connection connection = new Connection(PacketFlow.SERVERBOUND);
+            var channel = new EmbeddedChannel(connection);
+            teardown.add(channel::finishAndReleaseAll);
+            teardown.removePlayerOnExit(p);
+            teardown.add(p::stopRiding);
             level.getServer().getPlayerList().placeNewPlayer(connection, p);
             p.teleportTo(level, center.getX() + .5, center.getY(), center.getZ() + .5, 0, 0);
             p.getAttribute(Attributes.MAX_HEALTH).setBaseValue(1_000); p.setHealth(1_000);
@@ -598,11 +632,24 @@ public final class GeologicalWorldGameTests {
         }
         private AABB bounds() { return new AABB(center).inflate(90, 30, 90); }
         @SuppressWarnings("unchecked") private Map<String, Object> actorResults() { return (Map<String, Object>) observations.get("actors"); }
+        private void restoreProbeSamples() {
+            originalSamples.forEach((p, state) -> level.setBlock(p, state, 2));
+            originalSamples.clear();
+        }
+        private void releaseFixtureActors() {
+            finished = true;
+            var actors = new FixtureTeardown.Actions();
+            for (Entity actor : ownedActors) actors.add(() -> {
+                if (!actor.isRemoved() && level.getEntity(actor.getUUID()) == actor) actor.discard();
+            });
+            ownedActors.clear();
+            Throwable problem = actors.close(null);
+            if (problem != null) throw new IllegalStateException("Geology fixture actor cleanup failed", problem);
+        }
         private void complete() {
             helper.assertTrue(actorResults().keySet().containsAll(catalogue.stream().map(Object::toString).toList()), "no failed target may be omitted");
-            observations.put("native_fixture", "passed"); write(); discardFixtureMobs();
-            level.getServer().getPlayerList().remove(player);
-            MinecraftForge.EVENT_BUS.unregister(this); finished = true; helper.succeed();
+            if (!teardown.complete()) return;
+            observations.put("native_fixture", "passed"); write(); helper.succeed();
         }
         private void write() {
             try { Files.writeString(Path.of("geological-observations.json"), new GsonBuilder().setPrettyPrinting().create().toJson(observations)); }

@@ -70,9 +70,13 @@ final class WaterwayDirector {
         if (mode != GameType.SURVIVAL && mode != GameType.ADVENTURE) return false;
         if (player.isInWaterOrBubble()) return player.serverLevel().getFluidState(player.blockPosition()).is(FluidTags.WATER)
                 && player.serverLevel().getFluidState(player.blockPosition().below()).is(FluidTags.WATER);
-        if (!(player.getVehicle() instanceof Boat)) return false;
-        BlockPos below = player.blockPosition().below(2);
-        return player.serverLevel().getFluidState(below).is(FluidTags.WATER);
+        if (!(player.getVehicle() instanceof Boat boat)) return false;
+        return boatExposed(boat.isInWaterOrBubble() || boat.isUnderWater(),
+                () -> player.serverLevel().getFluidState(player.blockPosition().below(2)).is(FluidTags.WATER));
+    }
+
+    static boolean boatExposed(boolean waterContact, java.util.function.BooleanSupplier waterBelow) {
+        return waterContact && waterBelow.getAsBoolean();
     }
 
     private int rollCadence(WaterwayRegistry.Definition definition) {

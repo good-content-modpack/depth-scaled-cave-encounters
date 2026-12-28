@@ -37,7 +37,8 @@ final class DirectorCommands {
     private static int help(CommandSourceStack source) {
         return send(source, "/depthdirector list | status [player] | inspect [player]\n"
                 + "start [player]: queue one eligible cave encounter. gauntlet: self, ~2 minute escalation.\n"
-                + "pause | resume | advance | stop [player]: debug timers only. Live mobs still attack.\n"
+                + "pause | resume | advance [player]: debug timers only. Live mobs still attack while paused.\n"
+                + "stop [player]: end the debug run and remove its mobs, including unloaded mobs when they return.\n"
                 + "Use a disposable world: damage and deaths are real.", false);
     }
 

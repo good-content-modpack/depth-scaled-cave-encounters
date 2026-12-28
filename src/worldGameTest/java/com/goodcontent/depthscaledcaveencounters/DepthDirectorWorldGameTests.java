@@ -7,6 +7,7 @@ import com.goodcontent.depthscaledcaveencounters.DepthMath;
 import com.goodcontent.depthscaledcaveencounters.DirectorSavedData;
 import com.goodcontent.depthscaledcaveencounters.EcologyDefinition;
 import com.goodcontent.depthscaledcaveencounters.EcologyRegistry;
+import com.goodcontent.depthscaledcaveencounters.FixtureTeardown;
 import com.mojang.authlib.GameProfile;
 import io.netty.channel.embedded.EmbeddedChannel;
 
@@ -24,6 +25,7 @@ import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.AABB;
@@ -55,22 +57,32 @@ public final class DepthDirectorWorldGameTests {
 
     @GameTest(templateNamespace = DepthDirectorWorldTestMod.MOD_ID, template = TEMPLATE, timeoutTicks = TIMEOUT_TICKS)
     public static void realCataloguePlayersAndNaturalDepthCadence(GameTestHelper helper) {
-        ServerLevel level = helper.getLevel();
-        level.getGameRules().getRule(GameRules.RULE_DOMOBSPAWNING).set(false, level.getServer());
-        ProductionAccess.reset(DIRECTOR_SEED);
-        discardDirectorMobs(level, new AABB(-30_000, level.getMinBuildHeight(), -30_000,
-                30_000, level.getMaxBuildHeight(), 30_000));
+        var teardown = FixtureTeardown.bind(helper);
+        teardown.run(() -> {
+            ServerLevel level = helper.getLevel();
+            var spawning = level.getGameRules().getRule(GameRules.RULE_DOMOBSPAWNING);
+            boolean original = spawning.get();
+            teardown.add(() -> spawning.set(original, level.getServer()));
+            teardown.add(CatalogueRootAccess.restoreGeologyAfterFixture());
+            spawning.set(false, level.getServer());
+            teardown.add(ProductionAccess::reset);
+            ProductionAccess.reset(DIRECTOR_SEED);
+            discardDirectorMobs(level, new AABB(-30_000, level.getMinBuildHeight(), -30_000,
+                    30_000, level.getMaxBuildHeight(), 30_000));
 
-        WorldProof proof = WorldProof.create(helper);
-        proof.buildWorld();
-        proof.begin(level.getGameTime());
-        helper.onEachTick(proof::tick);
+            WorldProof proof = WorldProof.create(helper, teardown);
+            teardown.add(proof::cleanup);
+            proof.buildWorld();
+            proof.begin(level.getGameTime());
+            helper.onEachTick(() -> teardown.run(proof::tick));
+        });
     }
 
     private static final class WorldProof {
         private final GameTestHelper helper;
         private final ServerLevel level;
         private final List<EcologyDefinition> ecologies;
+        private final FixtureTeardown teardown;
         private final List<BlockPos> reserved = new ArrayList<>();
         private final List<Cohort> cohorts = new ArrayList<>();
         private final List<ServerPlayer> players = new ArrayList<>();
@@ -85,13 +97,14 @@ public final class DepthDirectorWorldGameTests {
         private long setupDeadline;
         private boolean started;
 
-        private WorldProof(GameTestHelper helper, List<EcologyDefinition> ecologies) {
+        private WorldProof(GameTestHelper helper, List<EcologyDefinition> ecologies, FixtureTeardown teardown) {
             this.helper = helper;
             this.level = helper.getLevel();
             this.ecologies = ecologies;
+            this.teardown = teardown;
         }
 
-        static WorldProof create(GameTestHelper helper) {
+        static WorldProof create(GameTestHelper helper, FixtureTeardown teardown) {
             List<EcologyDefinition> definitions = EcologyRegistry.INSTANCE.definitions().values().stream()
                     .sorted(Comparator.comparing(definition -> definition.id().toString()))
                     .toList();
@@ -101,13 +114,13 @@ public final class DepthDirectorWorldGameTests {
             helper.assertTrue(definitions.stream().map(EcologyDefinition::id).collect(java.util.stream.Collectors.toSet())
                             .equals(Set.of(id("undead"), id("carrion"), id("spirits"), id("end"), id("sculk"), id("deep_void"))),
                     "the real catalogue must contain exactly undead, carrion, spirits, end, sculk, and deep_void");
-            return new WorldProof(helper, definitions);
+            return new WorldProof(helper, definitions, teardown);
         }
 
         void buildWorld() {
             BlockPos catalogueHorizontal = helper.absolutePos(new BlockPos(-256, 0, -256));
             catalogueCenter = new BlockPos(catalogueHorizontal.getX(), -24, catalogueHorizontal.getZ());
-            buildArena(level, catalogueCenter);
+            buildArena(level, catalogueCenter, teardown);
         }
 
         void begin(long now) {
@@ -122,14 +135,14 @@ public final class DepthDirectorWorldGameTests {
                     BlockPos center = findPureTerritory(ecology.id(), y);
                     reserved.add(center);
                     planned.add(new PlannedCohort(ecology, y, center));
-                    buildArena(level, center);
+                    buildArena(level, center, teardown);
                     // Both the pressure anchor and warned spawn corridors need mapped samples.
                     for (int dx = -72; dx <= 72; dx++) for (int dz = -72; dz <= 72; dz++)
                         set(level, center.offset(dx, -2, dz), rock);
                 }
             }
             surfaceCenter = findSurfacePosition();
-            buildSurfacePad(level, surfaceCenter);
+            buildSurfacePad(level, surfaceCenter, teardown);
         }
 
         void qualifyCatalogue() {
@@ -228,7 +241,6 @@ public final class DepthDirectorWorldGameTests {
         }
 
         void tick() {
-            try {
                 long now = level.getGameTime();
                 if (!started) {
                     if (setupPhase == 0 && now >= setupDeadline) {
@@ -250,20 +262,14 @@ public final class DepthDirectorWorldGameTests {
                     surface.assertFinal();
                     DepthDirectorMod.LOGGER.info("Director verifyWorld passed all {} real-player cohorts at game time {}",
                             complete, now);
-                    cleanup();
-                    helper.succeed();
+                    if (teardown.complete()) helper.succeed();
                 }
-            } catch (RuntimeException exception) {
-                cleanup();
-                throw exception;
-            }
         }
 
         void cleanup() {
             for (ServerPlayer player : List.copyOf(players)) removePlayer(player);
             discardDirectorMobs(level, new AABB(-30_000, level.getMinBuildHeight(), -30_000,
                     30_000, level.getMaxBuildHeight(), 30_000));
-            ProductionAccess.reset();
             started = false;
         }
 
@@ -275,8 +281,11 @@ public final class DepthDirectorWorldGameTests {
             ServerPlayer player = new ServerPlayer(level.getServer(), level, profile);
             player.setPos(center.getX() + 0.5, center.getY(), center.getZ() + 0.5);
             Connection connection = new Connection(PacketFlow.SERVERBOUND);
-            new EmbeddedChannel(connection);
+            var channel = new EmbeddedChannel(connection);
+            teardown.add(channel::finishAndReleaseAll);
+            teardown.add(() -> removePlayer(player));
             level.getServer().getPlayerList().placeNewPlayer(connection, player);
+            players.add(player);
             GameType mode = player.gameMode.getGameModeForPlayer();
             helper.assertTrue(mode == GameType.SURVIVAL || mode == GameType.ADVENTURE,
                     "registered dummy player must inherit an eligible server game mode, got " + mode);
@@ -285,14 +294,16 @@ public final class DepthDirectorWorldGameTests {
             player.setXRot(0.0F);
             player.setDeltaMovement(Vec3.ZERO);
             DirectorSavedData.get(level.getServer()).reset(player.getUUID());
-            players.add(player);
             return player;
         }
 
         private void removePlayer(ServerPlayer player) {
-            if (player == null || !players.remove(player)) return;
-            ProductionAccess.playerDied(level.getServer(), player.getUUID());
-            level.getServer().getPlayerList().remove(player);
+            if (player == null) return;
+            players.remove(player);
+            var playerList = level.getServer().getPlayerList();
+            if (playerList.getPlayer(player.getUUID()) != player) return;
+            try { ProductionAccess.playerDied(level.getServer(), player.getUUID()); }
+            finally { if (playerList.getPlayer(player.getUUID()) == player) playerList.remove(player); }
         }
 
         private BlockPos findPureTerritory(ResourceLocation ecology, int y) {
@@ -322,7 +333,7 @@ public final class DepthDirectorWorldGameTests {
                 BlockPos horizontalCandidate = new BlockPos(x, level.getMinBuildHeight(), z);
                 if (reserved.stream().anyMatch(other -> horizontalDistanceSquared(horizontalCandidate, other)
                         < 512.0 * 512.0)) continue;
-                forceFixtureChunks(level, horizontalCandidate, 1);
+                forceFixtureChunks(level, horizontalCandidate, 1, teardown);
                 level.getChunk(x >> 4, z >> 4);
                 int y = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
                 BlockPos candidate = new BlockPos(x, y, z);
@@ -497,8 +508,8 @@ public final class DepthDirectorWorldGameTests {
         }
     }
 
-    public static void buildArena(ServerLevel level, BlockPos center) {
-        forceFixtureChunks(level, center, 5);
+    public static void buildArena(ServerLevel level, BlockPos center, FixtureTeardown teardown) {
+        forceFixtureChunks(level, center, 5, teardown);
         Set<Xz> cells = new HashSet<>();
         carveDisc(cells, center.getX(), center.getZ(), 5.0);
         for (int sector = 0; sector < 8; sector++) {
@@ -545,8 +556,8 @@ public final class DepthDirectorWorldGameTests {
         }
     }
 
-    private static void buildSurfacePad(ServerLevel level, BlockPos center) {
-        forceFixtureChunks(level, center, 1);
+    private static void buildSurfacePad(ServerLevel level, BlockPos center, FixtureTeardown teardown) {
+        forceFixtureChunks(level, center, 1, teardown);
         for (int dx = -4; dx <= 4; dx++) {
             for (int dz = -4; dz <= 4; dz++) {
                 set(level, center.offset(dx, -1, dz), Blocks.STONE.defaultBlockState());
@@ -587,11 +598,16 @@ public final class DepthDirectorWorldGameTests {
         level.setBlock(position, state, 2);
     }
 
-    private static void forceFixtureChunks(ServerLevel level, BlockPos center, int radius) {
+    private static void forceFixtureChunks(ServerLevel level, BlockPos center, int radius, FixtureTeardown teardown) {
         int centerX = center.getX() >> 4;
         int centerZ = center.getZ() >> 4;
         for (int x = centerX - radius; x <= centerX + radius; x++) {
-            for (int z = centerZ - radius; z <= centerZ + radius; z++) level.setChunkForced(x, z, true);
+            for (int z = centerZ - radius; z <= centerZ + radius; z++) {
+                if (level.getForcedChunks().contains(ChunkPos.asLong(x, z))) continue;
+                int ownedX = x, ownedZ = z;
+                teardown.add(() -> level.setChunkForced(ownedX, ownedZ, false));
+                level.setChunkForced(ownedX, ownedZ, true);
+            }
         }
     }
 

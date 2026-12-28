@@ -34,7 +34,6 @@ public final class CaveFixtureGlm {
     private static boolean failed;
     private static String lastScalarProof;
     private static volatile List<String> expectedCodecIds = List.of();
-    public static void beginOriginalCodecProof() { OriginalCodecDispatchProof.begin(expectedCodecIds); }
     private CaveFixtureGlm() {}
     private static void require(boolean valid, String reason) {
         if (!valid) throw new IllegalStateException(reason);
@@ -99,20 +98,14 @@ public final class CaveFixtureGlm {
         JsonObject index = json(bytes);
         JsonArray expected = data.getAsJsonObject("projection").getAsJsonArray("ordered_ids");
         require(index.get("replace").getAsBoolean() && index.getAsJsonArray("entries").equals(expected), "Actual effective index order differs");
-        // Reconstruct the actual pinned native stack algorithm, not just highest-resource lookup.
-        List<String> effective = new ArrayList<>();
+        // The native low-to-high stack is reset by the exact authorized top replacement.
+        // Any missing/malformed lower entry is handled by Forge itself; it cannot contribute
+        // to the result here. Still prove the stack actually ends in that same replacement.
         var stack = resources.getResourceStack(INDEX);
         require(!stack.isEmpty() && stack.size() <= 64, "Unexpected index stack size");
-        for (var resource : stack) {
-            JsonObject part = json(read(resource.open()));
-            if (part.get("replace").getAsBoolean()) effective.clear();
-            for (var entry : part.getAsJsonArray("entries")) {
-                String id = entry.getAsString();
-                effective.remove(id);
-                effective.add(id);
-            }
-        }
-        require(new Gson().toJsonTree(effective).equals(expected), "Actual index-stack membership/order differs");
+        var last = stack.get(stack.size() - 1);
+        require(last.sourcePackId().equals(pack) && Arrays.equals(read(last.open()), bytes),
+            "Actual index stack does not end in the fixture replacement");
         JsonArray rows = new JsonArray();
         JsonArray declaredRows = data.getAsJsonObject("projection").getAsJsonArray("rows");
         require(declaredRows.size() == expected.size(), "Included resource coverage differs");
@@ -140,8 +133,19 @@ public final class CaveFixtureGlm {
         proof.add("effectiveDefinitions", rows);
         return proof;
     }
-    /** INTERNAL fixture dispatcher: actual native receiver at original apply RETURN, read-only APIs. */
-    public static synchronized void atNativeApplyReturn(LootModifierManager manager, Map<ResourceLocation, JsonElement> definitions, ResourceManager resources) {
+    /** INTERNAL fixture dispatcher; observe once, always releasing the original codec frame. */
+    public static synchronized void aroundOriginalApply(LootModifierManager manager, Map<ResourceLocation, JsonElement> definitions,
+                                                         ResourceManager resources, Runnable original) {
+        lastScalarProof = null;
+        try {
+            OriginalCodecDispatchProof.observe(expectedCodecIds, original, () -> atNativeApplyReturn(manager, definitions, resources));
+        } catch (RuntimeException | Error failure) {
+            failed = true;
+            throw failure;
+        }
+    }
+
+    private static void atNativeApplyReturn(LootModifierManager manager, Map<ResourceLocation, JsonElement> definitions, ResourceManager resources) {
         try {
             require(!failed && ++applyReturns <= 4, "Fixture reload proof overflow/previous failure");
             JsonObject data = manifest();
@@ -172,15 +176,18 @@ public final class CaveFixtureGlm {
             require(scalar.length() <= MAX_BYTES, "Oversize scalar fixture proof");
             lastScalarProof = scalar;
         } catch (Exception error) {
-            failed = true;
             throw new IllegalStateException("Required Cave native GLM load proof failed", error);
-        } finally { OriginalCodecDispatchProof.end(); }
+        }
     }
     @Mod.EventBusSubscriber(modid = "depth_scaled_cave_encounters", bus = Mod.EventBusSubscriber.Bus.FORGE)
     public static final class Verify {
         private Verify() {}
         @SubscribeEvent
         public static void starting(ServerStartingEvent event) {
+            synchronized (CaveFixtureGlm.class) { verifyStarting(event); }
+        }
+
+        private static void verifyStarting(ServerStartingEvent event) {
             try {
                 require(CaveFixtureGlm.class.getModule().isNamed()
                     && CaveFixtureGlm.class.getModule() == DepthDirectorMod.class.getModule(), "Fixture left owning named module");

@@ -2,7 +2,9 @@ package com.goodcontent.depthscaledcaveencounters;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
 import net.minecraft.core.BlockPos;
+import net.minecraft.resources.FileToIdConverter;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
@@ -16,6 +18,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraftforge.registries.ForgeRegistries;
 
+import java.io.IOException;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -24,26 +27,50 @@ import java.util.function.Predicate;
 
 /** One snapshot for encounter timing, audio and local rosters, published after block tag binding. */
 final class GeologicalRegistry extends SimpleJsonResourceReloadListener {
+    private static final Gson GSON = new Gson();
+    private static final String DIRECTORY = "geological_ecologies";
     static final GeologicalRegistry INSTANCE = new GeologicalRegistry();
     private volatile Snapshot snapshot = Snapshot.EMPTY;
     private volatile Map<ResourceLocation, GeologicalDefinition> pending;
     private final Map<ResourceKey<Level>, TickCache> caches = new LinkedHashMap<>();
     private volatile String reloadFailure = "none";
 
-    private GeologicalRegistry() { super(new Gson(), "geological_ecologies"); }
+    private GeologicalRegistry() { super(GSON, DIRECTORY); }
+
+    @Override protected Map<ResourceLocation, JsonElement> prepare(ResourceManager manager, ProfilerFiller profiler) {
+        // The vanilla JSON listener logs and drops malformed resources. Keep their IDs so
+        // apply can distinguish a broken input from an intentional datapack removal.
+        var paths = FileToIdConverter.json(DIRECTORY);
+        Map<ResourceLocation, JsonElement> resources = new LinkedHashMap<>();
+        paths.listMatchingResources(manager).forEach((path, resource) -> {
+            ResourceLocation id = paths.fileToId(path);
+            try (var reader = resource.openAsReader()) {
+                JsonElement input = GSON.fromJson(reader, JsonElement.class);
+                resources.put(id, input == null ? JsonNull.INSTANCE : input);
+            } catch (IOException | RuntimeException failure) {
+                resources.put(id, JsonNull.INSTANCE);
+                DepthDirectorMod.LOGGER.warn("Unreadable geological resource {}", path, failure);
+            }
+        });
+        return resources;
+    }
+
+    static Map<ResourceLocation, GeologicalDefinition> parseDefinitions(Map<ResourceLocation, JsonElement> resources,
+            java.util.function.BiFunction<ResourceLocation, com.google.gson.JsonObject, GeologicalDefinition> decode) {
+        Map<ResourceLocation, GeologicalDefinition> parsed = new LinkedHashMap<>();
+        resources.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> {
+            if (!entry.getValue().isJsonObject())
+                throw new IllegalArgumentException("Unreadable geological definition: " + entry.getKey());
+            parsed.put(entry.getKey(), decode.apply(entry.getKey(), entry.getValue().getAsJsonObject()));
+        });
+        validatePolicies(parsed);
+        return Collections.unmodifiableMap(parsed);
+    }
 
     @Override protected void apply(Map<ResourceLocation, JsonElement> resources, ResourceManager manager, ProfilerFiller profiler) {
         try {
-            Map<ResourceLocation, GeologicalDefinition> parsed = new LinkedHashMap<>();
-            resources.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(e ->
-                    parsed.put(e.getKey(), GeologicalDefinition.parse(e.getKey(), e.getValue().getAsJsonObject())));
-            for (var previous : snapshot.definitions().values()) {
-                GeologicalDefinition replacement = parsed.get(previous.id());
-                if (replacement == null || (previous.encounter() != null && replacement.encounter() == null))
-                    throw new IllegalArgumentException("Incomplete geological reload for " + previous.id());
-            }
-            validatePolicies(parsed);
-            pending = Collections.unmodifiableMap(parsed);
+            var parsed = parseDefinitions(resources, GeologicalDefinition::parse);
+            pending = parsed;
             if (parsed.isEmpty()) publishBoundTags();
         } catch (RuntimeException failure) {
             pending = null;
@@ -116,6 +143,21 @@ final class GeologicalRegistry extends SimpleJsonResourceReloadListener {
     }
 
     synchronized void clearCache() { caches.clear(); }
+
+    // The isolated qualification scenarios temporarily publish controlled geological data.
+    synchronized Runnable restoreAfterFixture() {
+        Snapshot saved = snapshot;
+        var queued = pending;
+        String failure = reloadFailure;
+        return () -> {
+            synchronized (this) {
+                snapshot = saved;
+                pending = queued;
+                reloadFailure = failure;
+                clearCache();
+            }
+        };
+    }
 
     // Last-known-good reload protection must not leak rock tags or profiles between integrated worlds.
     synchronized void serverStopped() {

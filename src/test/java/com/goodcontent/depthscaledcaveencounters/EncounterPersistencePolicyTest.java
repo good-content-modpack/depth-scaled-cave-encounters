@@ -22,6 +22,26 @@ class EncounterPersistencePolicyTest {
     }
 
     @Test
+    void splitReservesEachChildsSpentShareBeforeAllocatingRemainingPressure() {
+        var split = DirectorPolicy.splitBudget(139, 1, List.of(1, 1), 70);
+        assertEquals(139, sum(split.remaining()));
+        assertEquals(1, sum(split.spent()));
+        assertEquals(70, split.remaining()[0] + split.spent()[0]);
+        assertEquals(70, split.remaining()[1] + split.spent()[1]);
+    }
+
+    @Test
+    void splitAndMergeDetachOnlyRetiredOwnerMappings() {
+        var retired = java.util.UUID.randomUUID();
+        var survivor = java.util.UUID.randomUUID();
+        var oldMob = java.util.UUID.randomUUID();
+        var newMob = java.util.UUID.randomUUID();
+        var owners = new java.util.HashMap<>(Map.of(oldMob, retired, newMob, survivor));
+        DirectorPolicy.detachEncounterOwners(owners, java.util.Set.of(retired));
+        assertEquals(Map.of(newMob, survivor), owners);
+    }
+
+    @Test
     void persistedPhaseTimingUsesRemainingDurationAfterSuspension() {
         long now = 10_000L;
         long phaseUntil = 10_240L;

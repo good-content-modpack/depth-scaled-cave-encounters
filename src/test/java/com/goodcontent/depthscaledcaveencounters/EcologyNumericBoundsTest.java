@@ -59,6 +59,16 @@ class EcologyNumericBoundsTest {
                 .getMessage().contains("exact integer count"));
     }
 
+    @Test void lowercaseLineParsesWithTurkishDefaultLocale() {
+        var original = java.util.Locale.getDefault();
+        try {
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("tr-TR"));
+            assertEquals(EcologyDefinition.Role.LINE, EcologyDefinition.parse(ID, fixedProfile()).roster().get(0).role());
+        } finally {
+            java.util.Locale.setDefault(original);
+        }
+    }
+
     private static List<GeologicalDefinition.Entry> geological(List<EcologyDefinition.Entry> entries) {
         return entries.stream().map(entry -> new GeologicalDefinition.Entry(entry, GeologicalDefinition.Condition.NONE,
                 "", GeologicalDefinition.Offspring.NONE)).toList();

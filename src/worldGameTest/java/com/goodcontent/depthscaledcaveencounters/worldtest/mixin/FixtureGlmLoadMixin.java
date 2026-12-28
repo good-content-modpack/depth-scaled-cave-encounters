@@ -1,6 +1,8 @@
 package com.goodcontent.depthscaledcaveencounters.worldtest.mixin;
 
 import com.goodcontent.depthscaledcaveencounters.worldtest.CaveFixtureGlm;
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.google.gson.JsonElement;
 import com.google.common.collect.ImmutableMap;
 import net.minecraftforge.common.loot.IGlobalLootModifier;
@@ -20,17 +22,12 @@ import java.util.Map;
 /** Required only by the existing nonshipping owning gameTestServer RunConfig; no second decode/apply. */
 @Mixin(value = LootModifierManager.class, remap = false)
 abstract class FixtureGlmLoadMixin {
-    @Inject(method = "apply(Ljava/util/Map;Lnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/util/profiling/ProfilerFiller;)V",
-        at = @At("HEAD"), require = 1, allow = 1, remap = false)
-    private void cave$beginOriginalCodecProof(Map<ResourceLocation, JsonElement> definitions,
-            ResourceManager resources, ProfilerFiller profiler, CallbackInfo callback) {
-        CaveFixtureGlm.beginOriginalCodecProof();
-    }
-    @Inject(method = "apply(Ljava/util/Map;Lnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/util/profiling/ProfilerFiller;)V",
-        at = @At("RETURN"), require = 1, allow = 1, remap = false)
-    private void cave$observeActualNativeReturn(Map<ResourceLocation, JsonElement> definitions,
-            ResourceManager resources, ProfilerFiller profiler, CallbackInfo callback) {
-        CaveFixtureGlm.atNativeApplyReturn((LootModifierManager) (Object) this, definitions, resources);
+    @WrapMethod(method = "apply(Ljava/util/Map;Lnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/util/profiling/ProfilerFiller;)V",
+        require = 1, allow = 1, remap = false)
+    private void cave$observeActualNativeApply(Map<ResourceLocation, JsonElement> definitions,
+            ResourceManager resources, ProfilerFiller profiler, Operation<Void> original) {
+        CaveFixtureGlm.aroundOriginalApply((LootModifierManager) (Object) this, definitions, resources,
+            () -> original.call(definitions, resources, profiler));
     }
     @Inject(method = "apply(Ljava/util/Map;Lnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/util/profiling/ProfilerFiller;)V",
         at = @At(value = "INVOKE", target = "Lcom/mojang/serialization/Codec;parse(Lcom/mojang/serialization/DynamicOps;Ljava/lang/Object;)Lcom/mojang/serialization/DataResult;", shift = At.Shift.BEFORE),

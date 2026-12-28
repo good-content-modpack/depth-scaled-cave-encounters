@@ -2,6 +2,9 @@
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import java.security.MessageDigest
+import java.nio.file.Files
+import java.util.regex.Pattern
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 
 def scopeFile = file('src/worldGameTest/glm-profiles.json')
 def scope = new JsonSlurper().parse(scopeFile)
@@ -29,8 +32,49 @@ profiles.each { name, value ->
         from(scopeFile) { rename { 'bc_cave_fixture_glm_scope.json' } }
     }
 }
+def bindingFile = new File(base, 'bindings.json')
 def verify = { File manifest ->
-    project.exec { commandLine('python3', '-B', 'gradle/prepare-fixture-glm.py', '--verify', manifest.absolutePath) }
+    project.exec { commandLine('python3', '-B', 'gradle/prepare-fixture-glm.py', '--verify', manifest.absolutePath,
+        '--bindings', bindingFile.absolutePath, '--root', file(packRoot).absolutePath) }
+}
+
+def reserveAttempt = { File directory ->
+    Files.createDirectories(directory.parentFile.toPath())
+    try { Files.createDirectory(directory.toPath()) }
+    catch (java.nio.file.FileAlreadyExistsException failure) {
+        throw new GradleException('Refusing existing fixture GLM attempt; retain it and choose a fresh invocation token: ' + directory, failure)
+    }
+}
+def checkSelected = { List<String> pins, List<String> resolved, String mapping ->
+    def expected = pins.collect { it.replaceFirst(/@jar$/, '') }.sort()
+    def modules = expected.collect { it.substring(0, it.lastIndexOf(':')) }.toSet()
+    def selected = resolved.findAll { modules.contains(it.substring(0, it.lastIndexOf(':'))) }
+        .collect { it.replaceFirst(Pattern.quote('_mapped_official_' + mapping) + '$', '') }.sort()
+    if (selected != expected) throw new GradleException("Resolved fixture runtime differs from original pins: expected=${expected}; selected=${selected}")
+}
+
+tasks.register('fixtureEvidenceContracts') {
+    group = 'verification'
+    doLast {
+        def tmp = Files.createTempDirectory(file(System.getenv('TMPDIR') ?: layout.buildDirectory.get().asFile).toPath(), 'cave-fixture-contract-')
+        def attempt = tmp.resolve('test').toFile()
+        try {
+            reserveAttempt(attempt)
+            def partial = new File(attempt, 'partial-manifest.json')
+            partial.text = '{}'
+            boolean refused = false
+            try { reserveAttempt(attempt) } catch (GradleException error) { refused = true }
+            if (!refused || partial.text != '{}') throw new GradleException('Reused attempt not safely refused')
+            def pins = ['test:provider:10@jar', 'other:second:12']
+            checkSelected(pins, ['test:provider:10_mapped_official_1.20.1', 'other:second:12', 'extra:allowed:1'], '1.20.1')
+            [['test:provider:11_mapped_official_1.20.1', 'other:second:12'], ['other:second:12'],
+             ['test:provider:10_mapped_official_1.20.10', 'other:second:12']].each { candidate ->
+                boolean rejected = false
+                try { checkSelected(pins, candidate, '1.20.1') } catch (GradleException error) { rejected = true }
+                if (!rejected) throw new GradleException('Accepted conflicting/missing/wrong-mapped runtime: ' + candidate)
+            }
+        } finally { project.delete(tmp.toFile()) }
+    }
 }
 def prepare = tasks.register('prepareFixtureGlmSnapshots') {
     group = 'verification'
@@ -73,17 +117,12 @@ def prepare = tasks.register('prepareFixtureGlmSnapshots') {
             supplemental << [coordinate: artifact, path: file(path).canonicalPath]
         }
         def bindings = [profiles: roots, supplemental: supplemental]
-        def bindingFile = new File(base, 'bindings.json')
-        if (bindingFile.exists()) {
-            if (new JsonSlurper().parse(bindingFile) != bindings) throw new GradleException('Immutable fixture bindings differ; choose a fresh invocation token')
-        } else {
-            base.mkdirs()
-            java.nio.file.Files.writeString(bindingFile.toPath(), JsonOutput.prettyPrint(JsonOutput.toJson(bindings)) + '\n', java.nio.file.StandardOpenOption.CREATE_NEW)
-        }
+        reserveAttempt(base)
+        Files.writeString(bindingFile.toPath(), JsonOutput.prettyPrint(JsonOutput.toJson(bindings)) + '\n', java.nio.file.StandardOpenOption.CREATE_NEW)
         profiles.each { name, value ->
             def output = new File(base, name)
             def manifest = new File(output, 'manifest.json')
-            if (!manifest.exists()) project.exec {
+            project.exec {
                 commandLine('python3', '-B', 'gradle/prepare-fixture-glm.py', '--bindings', bindingFile.absolutePath,
                     '--root', file(packRoot).absolutePath, '--profile', name, '--output', output.absolutePath)
             }
@@ -102,6 +141,11 @@ profiles.each { name, value ->
     tasks.matching { it.name == runTaskName }.configureEach {
         dependsOn(prepare, 'verifyWorldFixtureArchives')
         doFirst {
+            def configuration = configurations.getByName(name == 'legacy' ? 'worldGameTestRuntimeClasspath' : 'geologyGameTestRuntimeClasspath')
+            def selected = configuration.incoming.artifacts.artifacts.collect { it.id.componentIdentifier }
+                .findAll { it instanceof ModuleComponentIdentifier }
+                .collect { "${it.group}:${it.module}:${it.version}".toString() }.unique()
+            checkSelected(scope.profiles[name].originals.collect { it.coordinate }, selected, project.property('minecraft_version').toString())
             verify(new File(base, "${name}/manifest.json"))
             if (new File(value.dir, 'fixture-glm-load-proof.json').exists()) throw new GradleException('Refusing stale native GLM proof')
         }

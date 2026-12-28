@@ -30,6 +30,8 @@ class DirectorSimulationTest {
     private static final int MINIMUM_Y = -64;
     private static final int DEEP_Y = -56;
     private static final int GLOBAL_CAP = 160;
+    // The slowest shallow samples in this corpus are under two simulated hours.
+    private static final int PRESSURE_STEP_LIMIT = 14_400;
     private static final Map<String, EcologyDefinition> ECOLOGIES = loadEcologies();
 
     @Test
@@ -44,6 +46,15 @@ class DirectorSimulationTest {
                         "walking and crawler-labelled movement must have identical policy inputs");
             }
         }
+    }
+
+    @Test
+    void frozenPressureFailsBothSimulationPathsWithContext() {
+        var profile = profiles().get(0);
+        var fixed = assertThrows(AssertionError.class, () -> triggerSeconds(profile, 0.0, 0.5));
+        assertTrue(fixed.getMessage().contains("depth=0.0 jitter=0.5 pressure=0.0"));
+        var moving = assertThrows(AssertionError.class, () -> timeline(profile, 1L, new int[]{SEA_LEVEL}, Transport.WALKING));
+        assertTrue(moving.getMessage().contains("seed=1 trajectory=[63] encounter=0 pressure=0.0"));
     }
 
     @Test
@@ -373,13 +384,15 @@ class DirectorSimulationTest {
             double pressure = 0.0;
             double jitter = random.nextDouble();
             double cadence = DirectorPolicy.cadenceSeconds(profile.cadenceMinimum, profile.cadenceMaximum, jitter);
-            while (pressure < 1.0) {
+            for (int step = 0; step < PRESSURE_STEP_LIMIT && pressure < 1.0; step++) {
                 int y = trajectory[now % trajectory.length];
                 pressure = DirectorPolicy.advancePressure(pressure,
                         DepthMath.depthFactor(y, SEA_LEVEL, MINIMUM_Y), cadence,
                         true, false, false, 0.0, false, false, 480);
                 now++;
             }
+            if (!(pressure >= 1.0)) throw new AssertionError("No encounter for " + profile.name + " seed=" + seed
+                    + " trajectory=" + java.util.Arrays.toString(trajectory) + " encounter=" + encounter + " pressure=" + pressure);
             triggers.add(now);
             DirectorPolicy.Profile scaled = DirectorPolicy.scaleProfile(profile.spec,
                     DepthMath.depthFactor(trajectory[now % trajectory.length], SEA_LEVEL, MINIMUM_Y), random.nextDouble());
@@ -394,11 +407,13 @@ class DirectorSimulationTest {
         double cadence = DirectorPolicy.cadenceSeconds(profile.cadenceMinimum, profile.cadenceMaximum, jitter);
         double pressure = 0.0;
         int seconds = 0;
-        while (pressure < 1.0) {
+        while (seconds < PRESSURE_STEP_LIMIT && pressure < 1.0) {
             pressure = DirectorPolicy.advancePressure(pressure, depth, cadence,
                     true, false, false, 0.0, false, false, 480);
             seconds++;
         }
+        if (!(pressure >= 1.0)) throw new AssertionError("No encounter for " + profile.name + " depth=" + depth
+                + " jitter=" + jitter + " pressure=" + pressure);
         return seconds;
     }
 

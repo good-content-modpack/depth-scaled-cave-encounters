@@ -28,13 +28,18 @@ public final class CaveNativeRootBridge {
     public static Entity nativeSpawn(EntityType<?> type, ServerLevel level, BlockPos position,
                                      MobSpawnType reason, Entity originalRoot, Operation<Entity> original) {
         Frame frame = ACTIVE.current();
-        boolean owned = frame != null && frame.admission.allowsNativeCall(type, level, position, reason, originalRoot);
-        if (owned) { frame.admission.beginNative(type); frame.nativeCall = true; }
+        if (frame == null) return original.call(type, level, position, reason);
+        if (frame.nativeCall || !frame.admission.allowsNativeCall(type, level, position, reason, originalRoot)) {
+            // A nested or unrelated procedure must not borrow this root's replacement permit.
+            return ACTIVE.call(null, () -> original.call(type, level, position, reason));
+        }
+        frame.admission.beginNative(type);
+        frame.nativeCall = true;
         try {
             Entity result = original.call(type, level, position, reason);
-            if (owned) frame.admission.nativeReturned(result);
+            frame.admission.nativeReturned(result);
             return result; // Preserve native nonnull/failed-insert semantics and subsequent native yaw RNG.
-        } finally { if (owned) frame.nativeCall = false; }
+        } finally { frame.nativeCall = false; }
     }
 
     static boolean admit(MobOffspringAdmissionEvent event) {

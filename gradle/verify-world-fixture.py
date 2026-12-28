@@ -28,7 +28,12 @@ def require_engine_filters(filters):
             'Both selected engines must filter the explicit original template namespace')
 
 
-def check_deep_void(pin, archive):
+def require_minecraft_sdk(version, version_range):
+    require(version == '1.20.1' and version_range == '[1.20.1]',
+            'Effective Minecraft SDK must satisfy the exact sole mandatory dependency [1.20.1]')
+
+
+def check_deep_void(pin, archive, minecraft_version):
     profile = json.loads((ROOT / 'src/worldGameTest/world-profile-inputs.json').read_text())
     spec = profile['deep_void']
     require(spec['pin'] == 'mods/the-deep-void.pw.toml'
@@ -51,8 +56,7 @@ def check_deep_void(pin, archive):
     require(mandatory == spec['mandatory_dependencies'] == ['minecraft'], 'Mandatory dependency closure changed')
     require(optional == spec['optional_dependencies_not_added'] == ['geckolib', 'jei'], 'Optional metadata changed; do not add guessed dependencies')
     minecraft = next(d for d in dependencies if d['modId'] == 'minecraft')
-    require(minecraft['versionRange'] == '[1.20.1]' and 'minecraft_version=1.20.1' in (ROOT / 'gradle.properties').read_text(),
-            'Existing Minecraft SDK must satisfy sole mandatory dependency')
+    require_minecraft_sdk(minecraft_version, minecraft['versionRange'])
     return {'scope': 'READ_ONLY_ORIGINAL_ARCHIVE_METADATA_AND_CURRENT_ROOT_PIN_NOT_NATIVE_ACCEPTANCE',
             'root_pin': str(pin.resolve()), 'root_pin_sha256': hashlib.sha256(pin.read_bytes()).hexdigest(),
             'archive': str(archive.resolve()), 'archive_sha1': hashlib.sha1(archive.read_bytes()).hexdigest(),
@@ -145,6 +149,17 @@ def restore_catalogue(text, spec, case):
     return text
 
 
+def restore_fixture_teardown(text, spec, case):
+    require(hashlib.sha256(text.encode()).hexdigest() == spec['source_sha256'] and spec['replacements'],
+            'Unexpected change outside the exact fixture teardown adaptation: ' + case['source'])
+    for change in reversed(spec['replacements']):
+        require(change['after'] and text.count(change['after']) == 1, 'Ambiguous fixture teardown adaptation')
+        text = text.replace(change['after'], change['before'], 1)
+    # The caller now runs the pre-existing hardcoded current-body hash and all
+    # original catalogue/initial-root reversals against this exact prior body.
+    return text
+
+
 def check_source():
     inv = json.loads(INVENTORY.read_text())
     require(inv['owning_mod'] == 'depth_scaled_cave_encounters', 'Wrong owning mod')
@@ -154,14 +169,19 @@ def check_source():
         'depth_scaled_cave_encounters_world_tests', 'depth_scaled_cave_encounters_geology_tests'}, 'Logical profile labels changed')
     actual = []
     catalogue = json.loads((ROOT / 'gradle/world-catalogue-adaptations.json').read_text())
-    require(set(catalogue) == {c['source'] for c in inv['cases']}, 'Wrong catalogue adaptation sources')
+    teardown = json.loads((ROOT / 'gradle/world-fixture-teardown-adaptations.json').read_text())
+    require(set(catalogue) == set(teardown) == {c['source'] for c in inv['cases']}, 'Wrong adaptation sources')
     for c in inv['cases']:
         path = ROOT / c['source']
         text = path.read_bytes().decode()
         spec = catalogue[c['source']]
-        restored = restore_catalogue(text, spec, c)
-        rejects(lambda: restore_catalogue(text + '\n// unexpected change', spec, c))
-        rejects(lambda: restore_catalogue(text, dict(spec, replacements=spec['replacements'][1:]), c))
+        cleanup_spec = teardown[c['source']]
+        original_teardown = restore_fixture_teardown(text, cleanup_spec, c)
+        rejects(lambda: restore_fixture_teardown(text + '\n// unexpected change', cleanup_spec, c))
+        rejects(lambda: restore_catalogue(restore_fixture_teardown(text, dict(cleanup_spec, replacements=cleanup_spec['replacements'][1:]), c), spec, c))
+        restored = restore_catalogue(original_teardown, spec, c)
+        rejects(lambda: restore_catalogue(original_teardown + '\n// unexpected change', spec, c))
+        rejects(lambda: restore_catalogue(original_teardown, dict(spec, replacements=spec['replacements'][1:]), c))
         if c.get('initial_root_adaptations'):
             require_initial_root_adaptation(restored, c)
             rejects(lambda: require_initial_root_adaptation(restored + '\n// unexpected change', c))
@@ -271,7 +291,11 @@ def main():
     for name in ('world-resources', 'geology-resources', 'runtime-archive', 'sources-archive',
                  'root-pin', 'deep-void-archive', 'pin-proof'):
         parser.add_argument('--' + name, type=Path)
+    parser.add_argument('--minecraft-version')
     args = parser.parse_args()
+    wants_pin = any(value is not None for value in (args.root_pin, args.deep_void_archive, args.minecraft_version, args.pin_proof))
+    if wants_pin and any(value is None for value in (args.root_pin, args.deep_void_archive, args.minecraft_version)):
+        parser.error('pin verification requires --root-pin, --deep-void-archive and --minecraft-version')
     cases = check_source()
     for directory in (args.world_resources, args.geology_resources):
         if directory is not None:
@@ -284,9 +308,8 @@ def main():
                     (ROOT / 'src/worldGameTest/resources/bc_cave_fixture_glm.mixins.json').read_bytes(), 'Required processed observer config differs')
             sentinel = directory / 'data/depth_scaled_cave_encounters_world_tests/loot_tables/policy_sentinel.json'
             require(sentinel.is_file() == (directory == args.geology_resources), 'Sentinel must exist only in actual geology resources')
-    if args.root_pin is not None or args.deep_void_archive is not None:
-        require(args.root_pin is not None and args.deep_void_archive is not None, 'Both actual root pin and original archive required')
-        proof = check_deep_void(args.root_pin, args.deep_void_archive)
+    if wants_pin:
+        proof = check_deep_void(args.root_pin, args.deep_void_archive, args.minecraft_version)
         if args.pin_proof is not None:
             args.pin_proof.parent.mkdir(parents=True, exist_ok=True)
             text = json.dumps(proof, indent=2) + '\n'

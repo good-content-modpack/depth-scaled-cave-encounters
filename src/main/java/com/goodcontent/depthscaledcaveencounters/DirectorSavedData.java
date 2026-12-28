@@ -44,6 +44,12 @@ public final class DirectorSavedData extends SavedData {
         setDirty();
     }
 
+    // Only the disposable command fixture owns these fresh UUIDs; ordinary player
+    // reset deliberately retains active boss cooldowns.
+    void removeFixtureTrack(UUID player) {
+        if (tracks.remove(player) != null) setDirty();
+    }
+
     public static DirectorSavedData load(CompoundTag root) {
         DirectorSavedData data = new DirectorSavedData();
         data.encounters = root.getCompound("Encounters").copy();

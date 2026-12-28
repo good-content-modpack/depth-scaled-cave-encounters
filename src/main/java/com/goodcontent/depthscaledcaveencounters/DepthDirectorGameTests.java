@@ -61,14 +61,19 @@ public final class DepthDirectorGameTests {
 
     @GameTest(templateNamespace = DepthDirectorMod.MOD_ID, template = TEMPLATE, timeoutTicks = 100)
     public static void directorBoundaryTracksLocalLeafIgnoringSurface(GameTestHelper helper) {
+        var teardown = FixtureTeardown.bind(helper);
         BlockPos column = helper.absolutePos(new BlockPos(4, 1, 4));
         int originalSurface = helper.getLevel().getHeight(
                 net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
                 column.getX(), column.getZ());
         int raisedY = Math.min(originalSurface + 12, helper.getLevel().getMaxBuildHeight() - 1);
         BlockPos raisedSurfaceBlock = new BlockPos(column.getX(), raisedY, column.getZ());
+        helper.assertTrue(helper.getLevel().getBlockEntity(raisedSurfaceBlock) == null,
+                "Ceiling fixture cannot overwrite a block entity");
+        var prior = helper.getLevel().getBlockState(raisedSurfaceBlock);
+        teardown.add(() -> helper.getLevel().setBlockAndUpdate(raisedSurfaceBlock, prior));
         helper.getLevel().setBlockAndUpdate(raisedSurfaceBlock, Blocks.STONE.defaultBlockState());
-        helper.runAfterDelay(1, () -> {
+        helper.runAfterDelay(1, () -> teardown.run(() -> {
             int surface = helper.getLevel().getHeight(
                     net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
                     column.getX(), column.getZ());
@@ -81,8 +86,8 @@ public final class DepthDirectorGameTests {
                     "the inclusive reserved band must remain outside Director control");
             helper.assertTrue(DepthMath.isControlled(ceiling - 1, ceiling),
                     "Director control must begin one block below the reserved band");
-            helper.succeed();
-        });
+            if (teardown.complete()) helper.succeed();
+        }));
     }
 
     @GameTest(templateNamespace = DepthDirectorMod.MOD_ID, template = TEMPLATE, timeoutTicks = 100)
@@ -138,31 +143,33 @@ public final class DepthDirectorGameTests {
 
     @GameTest(templateNamespace = DepthDirectorMod.MOD_ID, template = TEMPLATE, timeoutTicks = 120)
     public static void admittedSkylightRejectsCandidate(GameTestHelper helper) {
+        var teardown = FixtureTeardown.bind(helper);
         buildFixture(helper);
         ServerPlayer player = player(helper, PLAYER);
-        helper.runAfterDelay(10, () -> {
+        helper.runAfterDelay(10, () -> teardown.run(() -> {
             BlockPos absoluteSpawn = helper.absolutePos(SPAWN);
             BlockPos absoluteRoof = helper.absolutePos(ROOF);
             int surface = helper.getLevel().getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING,
                     absoluteSpawn.getX(), absoluteSpawn.getZ());
             List<SavedBlock> shaft = new ArrayList<>();
-            for (int y = absoluteRoof.getY(); y <= surface; y++) {
+            for (int y = absoluteRoof.getY(); y <= surface && y < helper.getLevel().getMaxBuildHeight(); y++) {
                 BlockPos position = new BlockPos(absoluteSpawn.getX(), y, absoluteSpawn.getZ());
+                helper.assertTrue(helper.getLevel().getBlockEntity(position) == null,
+                        "skylight fixture must not carve a block entity");
                 shaft.add(new SavedBlock(position, helper.getLevel().getBlockState(position)));
-                helper.getLevel().setBlockAndUpdate(position, Blocks.AIR.defaultBlockState());
             }
-            helper.succeedWhen(() -> {
+            for (var saved : shaft) {
+                teardown.add(() -> helper.getLevel().setBlockAndUpdate(saved.position(), saved.state()));
+                helper.getLevel().setBlockAndUpdate(saved.position(), Blocks.AIR.defaultBlockState());
+            }
+            helper.succeedWhen(() -> teardown.retry(() -> {
                 helper.assertTrue(helper.getLevel().canSeeSky(absoluteSpawn),
                         "removing the roof and overburden must admit skylight");
                 helper.assertTrue(rejection(helper, player) == SpawnLocator.Rejection.LIT,
                         "skylight must be the rejection reason");
-                for (int index = shaft.size() - 1; index >= 0; index--) {
-                    SavedBlock saved = shaft.get(index);
-                    helper.getLevel().setBlockAndUpdate(saved.position(), saved.state());
-                }
-                buildFixture(helper);
-            });
-        });
+                if (teardown.complete()) buildFixture(helper);
+            }));
+        }));
     }
 
     @GameTest(templateNamespace = DepthDirectorMod.MOD_ID, template = TEMPLATE, timeoutTicks = 100)
@@ -197,9 +204,15 @@ public final class DepthDirectorGameTests {
 
     @GameTest(templateNamespace = DepthDirectorMod.MOD_ID, template = TEMPLATE, timeoutTicks = 120)
     public static void eventAuthoredSpawnTargetsPlayerAndCarriesProvenance(GameTestHelper helper) {
-        buildFixture(helper);
-        ServerPlayer player = registeredPlayer(helper, PLAYER);
-        helper.runAfterDelay(10, () -> {
+        var teardown = FixtureTeardown.bind(helper);
+        teardown.run(() -> {
+            buildFixture(helper);
+            ServerPlayer player = registeredPlayer(helper, PLAYER, teardown);
+            helper.runAfterDelay(10, () -> teardown.run(() -> checkAuthoredSpawn(helper, player, teardown)));
+        });
+    }
+
+    private static void checkAuthoredSpawn(GameTestHelper helper, ServerPlayer player, FixtureTeardown teardown) {
             EcologyDefinition loaded = EcologyRegistry.INSTANCE.definitions().get(id("undead"));
             helper.assertTrue(loaded != null, "undead ecology must be loaded");
             assertUnrelatedIncumbentSurvivesRootRollback(helper);
@@ -213,9 +226,11 @@ public final class DepthDirectorGameTests {
             SpawnLocator.SpawnResult result = SpawnLocator.spawnAt(helper.getLevel(), List.of(player),
                     new EcologyRegistry.Blend(zombieOnly, null, 0.0), 1.0, RandomSource.create(71L),
                     helper.absolutePos(SPAWN), true, 8);
+            trackSpawn(teardown, result);
             SpawnLocator.SpawnResult second = SpawnLocator.spawnAt(helper.getLevel(), List.of(player),
                     new EcologyRegistry.Blend(zombieOnly, null, 0.0), 1.0, RandomSource.create(73L),
                     helper.absolutePos(SECOND_SPAWN), true, 8);
+            trackSpawn(teardown, second);
             helper.assertTrue(result.spawned(), "EVENT-authored spawn must succeed in valid geometry");
             helper.assertTrue(second.spawned(), "a second Director group member must materialize independently");
             helper.assertTrue(result.mob() != null && result.mob().getType() == EntityType.ZOMBIE,
@@ -256,10 +271,11 @@ public final class DepthDirectorGameTests {
                             && second.mob().getTarget() == player
                             && !second.mob().isNoAi() && !second.mob().isInvulnerable(),
                     "a loaded legacy provenance tag must migrate and recover ordinary combat state");
-            if (result.mob() != null) result.mob().discard();
-            if (second.mob() != null) second.mob().discard();
-            finish(helper, player);
-        });
+            if (teardown.complete()) finish(helper, player);
+    }
+
+    private static void trackSpawn(FixtureTeardown teardown, SpawnLocator.SpawnResult result) {
+        if (result.spawned() && result.mob() != null) teardown.add(result.mob()::discard);
     }
 
     private static void assertUnrelatedIncumbentSurvivesRootRollback(GameTestHelper helper) {
@@ -285,9 +301,15 @@ public final class DepthDirectorGameTests {
 
     @GameTest(templateNamespace = DepthDirectorMod.MOD_ID, template = TEMPLATE, timeoutTicks = 800)
     public static void authoredDirectorMobCanKillFullHealthSurvivalPlayer(GameTestHelper helper) {
-        buildFixture(helper);
-        ServerPlayer player = registeredPlayer(helper, PLAYER);
-        helper.runAfterDelay(10, () -> {
+        var teardown = FixtureTeardown.bind(helper);
+        teardown.run(() -> {
+            buildFixture(helper);
+            ServerPlayer player = registeredPlayer(helper, PLAYER, teardown);
+            helper.runAfterDelay(10, () -> teardown.run(() -> checkLethalCombat(helper, player, teardown)));
+        });
+    }
+
+    private static void checkLethalCombat(GameTestHelper helper, ServerPlayer player, FixtureTeardown teardown) {
             EcologyDefinition loaded = EcologyRegistry.INSTANCE.definitions().get(id("sculk"));
             helper.assertTrue(loaded != null, "sculk ecology must be loaded");
             EcologyDefinition.Entry spider = loaded == null ? null : loaded.roster().stream()
@@ -302,6 +324,7 @@ public final class DepthDirectorGameTests {
             SpawnLocator.SpawnResult result = SpawnLocator.spawnAt(helper.getLevel(), List.of(player),
                     new EcologyRegistry.Blend(spiderOnly, null, 0.0), 1.0, RandomSource.create(72L),
                     helper.absolutePos(SPAWN), true, 8);
+            trackSpawn(teardown, result);
             helper.assertTrue(result.spawned(), "authored Director spider must EVENT-spawn in valid wave geometry");
             helper.assertTrue(result.mob() != null && result.mob().getType() == EntityType.SPIDER,
                     "the real authored sculk entry must produce a spider");
@@ -325,7 +348,7 @@ public final class DepthDirectorGameTests {
                     "the real authored combat mob must recover targetable, damageable AI after reload restoration");
 
             long combatStarted = helper.getTick();
-            helper.succeedWhen(() -> {
+            helper.succeedWhen(() -> teardown.retry(() -> {
                 Mob combatMob = result.mob();
                 helper.assertTrue(combatMob != null && combatMob.isAlive(),
                         "the authored Director spider must remain alive and present while qualifying lethal combat"
@@ -360,11 +383,8 @@ public final class DepthDirectorGameTests {
                 DepthDirectorMod.LOGGER.info(
                         "Director lethal-wave qualification passed: minecraft:spider killed a full-health unarmored survival player in {} ticks",
                         helper.getTick() - combatStarted);
-                combatMob.discard();
-                helper.getLevel().getServer().getPlayerList().remove(player);
-                buildFixture(helper);
-            });
-        });
+                if (teardown.complete()) buildFixture(helper);
+            }));
     }
 
     private static SpawnLocator.Rejection rejection(GameTestHelper helper, ServerPlayer player) {
@@ -399,13 +419,15 @@ public final class DepthDirectorGameTests {
         return player;
     }
 
-    private static ServerPlayer registeredPlayer(GameTestHelper helper, BlockPos relativePosition) {
+    private static ServerPlayer registeredPlayer(GameTestHelper helper, BlockPos relativePosition, FixtureTeardown teardown) {
         ServerPlayer player = new ServerPlayer(helper.getLevel().getServer(), helper.getLevel(),
                 new GameProfile(UUID.randomUUID(), "director-lethal"));
         Vec3 position = helper.absoluteVec(Vec3.atBottomCenterOf(relativePosition));
         player.setPos(position.x, position.y, position.z);
         Connection connection = new Connection(PacketFlow.SERVERBOUND);
-        new EmbeddedChannel(connection);
+        var channel = new EmbeddedChannel(connection);
+        teardown.add(channel::finishAndReleaseAll);
+        teardown.removePlayerOnExit(player);
         helper.getLevel().getServer().getPlayerList().placeNewPlayer(connection, player);
         player.setGameMode(GameType.SURVIVAL);
         player.setInvulnerable(false);

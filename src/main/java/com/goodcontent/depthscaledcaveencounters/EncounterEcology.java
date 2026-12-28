@@ -118,13 +118,17 @@ record EncounterEcology(Map<EcologyDefinition, Integer> votes, EcologyRegistry.B
             Map<EcologyDefinition, Integer> profiles = new LinkedHashMap<>();
             boolean separateGeneral = tag.contains("GeologicalGeneralVotes", net.minecraft.nbt.Tag.TAG_INT);
             int general = tag.getInt("GeologicalGeneralVotes");
-            if (general > 0 && general <= MAX_VOTES) profiles.put(GENERAL, general);
+            int total = Math.max(0, general);
+            if (total > MAX_VOTES) return new EncounterEcology(Map.of(), UNMAPPED);
+            if (general > 0) profiles.put(GENERAL, general);
             for (String key : habitats.getAllKeys().stream().sorted().toList()) {
                 ResourceLocation id = ResourceLocation.tryParse(key);
                 GeologicalDefinition habitat = id == null || (!separateGeneral && GENERAL_ID.equals(id)) ? null : geology.get(id);
                 int count = habitats.getInt(key);
-                if (count > 0 && count <= MAX_VOTES) profiles.merge(habitat == null || habitat.encounter() == null
-                        ? GENERAL : habitat.encounter(), count, Integer::sum);
+                if (count <= 0) continue;
+                if (count > MAX_VOTES - total) return new EncounterEcology(Map.of(), UNMAPPED);
+                total += count;
+                profiles.merge(habitat == null || habitat.encounter() == null ? GENERAL : habitat.encounter(), count, Integer::sum);
             }
             return new EncounterEcology(profiles, UNMAPPED);
         }

@@ -54,6 +54,64 @@ class EncounterEcologyTest {
         assertFalse(mix.fallback().primary().roster().stream().anyMatch(e -> heard.contains(e.entity())));
     }
 
+    @Test void syntheticGeneralAndSameNamedAuthoredHabitatRoundTripIndependently() {
+        var authoredId = new ResourceLocation("depth_scaled_cave_encounters:unmapped");
+        var generalId = new ResourceLocation("fixture:legacy");
+        var legacy = new GeologicalDefinition(generalId, null, 0, List.of(), habitat("legacy", 180, false).director(), null);
+        var authoredTiming = timing();
+        authoredTiming.getAsJsonObject("cadence_seconds").addProperty("minimum", 240);
+        var authored = new GeologicalDefinition(authoredId, null, 0, List.of(), legacy.director(),
+                GeologicalDefinition.encounter(authoredId, authoredTiming));
+        var original = EncounterEcology.geological(new GeologicalRegistry.Sample(Map.of(legacy, 6, authored, 4), 10, "none"));
+        var saved = new CompoundTag();
+        original.save(saved);
+        assertEquals(6, saved.getInt("GeologicalGeneralVotes"));
+        assertEquals(4, saved.getCompound("GeologicalVotes").getInt(authoredId.toString()));
+        assertEquals(original, EncounterEcology.restore(saved, Map.of(authoredId, authored), Map.of()));
+    }
+
+    @Test void rejectsImpossibleTotalsBeforeMergingMissingHabitatsAndStaysUnmappedOnResave() {
+        var habitat = habitat("current", 240, false);
+        var saved = new CompoundTag();
+        var votes = new CompoundTag();
+        votes.putInt("fixture:removed_a", 80);
+        votes.putInt("fixture:removed_b", 80);
+        votes.putInt(habitat.id().toString(), 10);
+        saved.put("GeologicalVotes", votes);
+        var lookup = Map.of(habitat.id(), habitat);
+        var restored = EncounterEcology.restore(saved, lookup, Map.of());
+        assertEquals("unmapped", restored.source());
+        var resaved = new CompoundTag();
+        restored.save(resaved);
+        assertEquals(restored, EncounterEcology.restore(resaved, lookup, Map.of()));
+        votes.putInt("fixture:removed_b", 35);
+        assertEquals("geology", EncounterEcology.restore(saved, lookup, Map.of()).source());
+        saved.putInt("GeologicalGeneralVotes", 1);
+        assertEquals("unmapped", EncounterEcology.restore(saved, lookup, Map.of()).source());
+    }
+
+    @Test void removingOptionalHabitatDoesNotBlockAValidReplacementButUnreadableInputDoes() {
+        var first = new ResourceLocation("fixture:first");
+        var removed = new ResourceLocation("fixture:removed");
+        var schemaOne = new JsonObject();
+        var schemaTwo = new JsonObject();
+        schemaTwo.add("encounter", timing());
+        // Supply the pure decoded definition shape without binding any native block tags.
+        java.util.function.BiFunction<ResourceLocation, JsonObject, GeologicalDefinition> decode = (id, data) ->
+                new GeologicalDefinition(id, null, 0, List.of(), habitat(id.getPath(), 180, false).director(),
+                        data.has("encounter") ? GeologicalDefinition.encounter(id, data.getAsJsonObject("encounter")) : null);
+        var before = GeologicalRegistry.parseDefinitions(Map.of(first, schemaTwo, removed, schemaOne), decode);
+        var next = GeologicalRegistry.parseDefinitions(Map.of(first, schemaOne), decode);
+        assertNotNull(before.get(first).encounter());
+        assertTrue(before.containsKey(removed));
+        assertEquals(Set.of(first), next.keySet());
+        assertNull(next.get(first).encounter());
+        var rejected = assertThrows(IllegalArgumentException.class, () -> GeologicalRegistry.parseDefinitions(
+                Map.of(first, schemaOne, removed, com.google.gson.JsonNull.INSTANCE), decode));
+        assertTrue(rejected.getMessage().contains(removed.toString()));
+        assertEquals(2, before.size());
+    }
+
     @Test void sparseSamplesNeverImportLegacyNoiseOrBiomeMonsters() {
         var rare = habitat("rare", 180, true);
         var mix = EncounterEcology.geological(new GeologicalRegistry.Sample(Map.of(rare, 7), 7, "insufficient_mapped_rock"));

@@ -13,6 +13,7 @@ import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.pathfinder.Path;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.AABB;
 import java.util.Comparator;
 import java.util.List;
 import java.util.HashMap;
@@ -43,9 +44,18 @@ final class RootReplacementBody {
         ServerPlayer nearest = players.stream().filter(ServerPlayer::isAlive)
                 .min(Comparator.comparingDouble(player -> player.distanceToSqr(Vec3.atCenterOf(position)))).orElse(null);
         if (nearest == null || nearest != expectedTarget || !level.noCollision(mob)
-                || !level.getWorldBorder().isWithinBounds(mob.getBoundingBox())) return null;
+                || !insideBorder(level, mob.getBoundingBox())) return null;
         return nearest;
     }
+    static boolean insideBorder(ServerLevel level, AABB body) {
+        var border = level.getWorldBorder();
+        return containsBody(body, border.getMinX(), border.getMaxX(), border.getMinZ(), border.getMaxZ());
+    }
+
+    static boolean containsBody(AABB body, double minX, double maxX, double minZ, double maxZ) {
+        return body.minX >= minX && body.maxX <= maxX && body.minZ >= minZ && body.maxZ <= maxZ;
+    }
+
     /** Roll back only Cave-owned initialization keys, including transient debug provenance. */
     static final class OwnedDataSnapshot {
         private static final List<String> KEYS = List.of("DepthDirectorSpawned", "DepthDirectorTarget",

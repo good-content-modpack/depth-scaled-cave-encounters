@@ -69,16 +69,27 @@ public final class GeologicalDefinitionGameTests {
 
     // Exercise the registered tree in the nonshipping native fixture with a live server and an isolated player.
     private static void checkOperatorCommands(GameTestHelper helper) {
+        var teardown = FixtureTeardown.bind(helper);
+        teardown.run(() -> exerciseOperatorCommands(helper, teardown));
+    }
+
+    private static void exerciseOperatorCommands(GameTestHelper helper, FixtureTeardown teardown) {
         var level = helper.getLevel();
         var server = level.getServer();
+        var data = DirectorSavedData.get(server);
         var player = new ServerPlayer(server, level, new GameProfile(UUID.randomUUID(), "DebugDirector"));
         var connection = new Connection(PacketFlow.SERVERBOUND);
         var channel = new EmbeddedChannel(connection);
+        teardown.add(channel::finishAndReleaseAll);
+        teardown.add(() -> data.removeFixtureTrack(player.getUUID()));
+        teardown.removePlayerOnExit(player);
         server.getPlayerList().placeNewPlayer(connection, player);
         player.setGameMode(GameType.SURVIVAL);
         var pos = helper.absolutePos(new BlockPos(1, 1, 1));
         var roof = pos.above(12);
+        helper.assertTrue(level.getBlockEntity(roof) == null, "Operator fixture cannot overwrite a block entity");
         var original = level.getBlockState(roof);
+        teardown.add(() -> level.setBlockAndUpdate(roof, original));
         level.setBlockAndUpdate(roof, Blocks.STONE.defaultBlockState());
         player.setNoGravity(true);
         player.setInvulnerable(true);
@@ -86,19 +97,24 @@ public final class GeologicalDefinitionGameTests {
         var neighbor = new ServerPlayer(server, level, new GameProfile(UUID.randomUUID(), "CaveNeighbor"));
         var secondConnection = new Connection(PacketFlow.SERVERBOUND);
         var secondChannel = new EmbeddedChannel(secondConnection);
+        teardown.add(secondChannel::finishAndReleaseAll);
+        teardown.add(() -> data.removeFixtureTrack(neighbor.getUUID()));
+        teardown.removePlayerOnExit(neighbor);
         server.getPlayerList().placeNewPlayer(secondConnection, neighbor);
         neighbor.setGameMode(GameType.SURVIVAL);
         neighbor.setNoGravity(true);
         neighbor.setInvulnerable(true);
         var secondRoof = roof.east(3);
+        helper.assertTrue(level.getBlockEntity(secondRoof) == null, "Operator fixture cannot overwrite a block entity");
         var previousRoof = level.getBlockState(secondRoof);
+        teardown.add(() -> level.setBlockAndUpdate(secondRoof, previousRoof));
         level.setBlockAndUpdate(secondRoof, Blocks.STONE.defaultBlockState());
         neighbor.moveTo(pos.getX() + 3.5, pos.getY(), pos.getZ() + .5);
         var source = player.createCommandSourceStack().withPermission(2).withSuppressedOutput();
         var dispatcher = server.getCommands().getDispatcher();
-        var data = DirectorSavedData.get(server);
         data.track(player.getUUID()).pressure(.45);
         var runtime = DirectorRuntime.INSTANCE;
+        teardown.add(() -> runtime.stopDebug(server, player.getUUID()));
         java.util.function.ToIntFunction<String> command = name -> {
             try { return dispatcher.execute("depthdirector " + name, source); }
             catch (CommandSyntaxException error) { throw new AssertionError(error); }
@@ -107,13 +123,12 @@ public final class GeologicalDefinitionGameTests {
         for (String name : List.of("help", "status", "inspect", "start", "stop", "gauntlet", "pause", "list")) {
             helper.assertTrue(command.applyAsInt(name) == 1, "Failed command: " + name);
         }
-        helper.runAfterDelay(21, () -> {
+        helper.runAfterDelay(21, () -> teardown.run(() -> {
             helper.assertTrue(runtime.status(player).contains("pressure=0.000") && command.applyAsInt("advance") == 0,
                     "Paused pressure advanced");
             helper.assertTrue(command.applyAsInt("resume") == 1 && command.applyAsInt("advance") == 1, "Resume/advance failed");
-        });
-        helper.runAfterDelay(43, () -> {
-            try {
+        }));
+        helper.runAfterDelay(43, () -> teardown.run(() -> {
                 helper.assertTrue(runtime.status(player).contains("phase=warning"), "Expected native warning: " + runtime.status(player));
                 helper.assertTrue(runtime.inspect(player).contains("participants=1") && !runtime.isParticipant(neighbor)
                         && command.applyAsInt("stop CaveNeighbor") == 0, "Nearby player was pulled into the debug run");
@@ -126,17 +141,8 @@ public final class GeologicalDefinitionGameTests {
                         && command.applyAsInt("stop") == 0, "Stop must require a debug run");
                 helper.assertTrue(!runtime.isParticipant(player) && data.peekTrack(player.getUUID()).pressure() == .45,
                         "Debug command changed saved player pressure or left ownership behind");
-                helper.succeed();
-            } finally {
-                runtime.stopDebug(server, player.getUUID());
-                server.getPlayerList().remove(player);
-                server.getPlayerList().remove(neighbor);
-                channel.finishAndReleaseAll();
-                secondChannel.finishAndReleaseAll();
-                level.setBlockAndUpdate(roof, original);
-                level.setBlockAndUpdate(secondRoof, previousRoof);
-            }
-        });
+                if (teardown.complete()) helper.succeed();
+        }));
     }
 
     // Assertion adapter only: unexpected exceptions/errors propagate; no bootstrap is attempted here.
